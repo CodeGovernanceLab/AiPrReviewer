@@ -85,7 +85,12 @@ export async function fetchRepoFile(
     if (doc?.type === 'file' && doc.encoding === 'base64' && typeof doc.content === 'string') {
       return decodeBase64Utf8(doc.content);
     }
-    if (allowUnavailableContent && doc?.type === 'file' && doc.encoding === 'none') return '';
+    if (allowUnavailableContent && (
+      Array.isArray(doc)
+      || doc?.type === 'symlink'
+      || doc?.type === 'submodule'
+      || (doc?.type === 'file' && doc.encoding === 'none')
+    )) return '';
     throw new Error('GitHub contents API returned no file content');
   } catch (error) {
     if (error?.status === 404) {
@@ -143,5 +148,4 @@ export async function postPrComment(owner, repo, prNumber, body, token, fetchImp
     fetchImpl
   );
 }
-
 
