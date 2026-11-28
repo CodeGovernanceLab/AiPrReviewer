@@ -274,7 +274,9 @@ test('fetchPrContext paginates the complete changed-file list and rejects incomp
     if (/\/pulls\/7\/files\?per_page=100&page=1$/.test(url)) return response(files.slice(0, 100));
     if (/\/pulls\/7\/files\?per_page=100&page=2$/.test(url)) return response(files.slice(100));
     if (/\/issues\/7\/comments\?per_page=100&page=1$/.test(url)) return response([]);
-    if (/\/contents\/AGENTS\.md\?/.test(url)) return response({ content: btoa('# rules') });
+    if (/\/contents\/AGENTS\.md\?/.test(url)) {
+      return response({ type: 'file', encoding: 'base64', content: btoa('# rules') });
+    }
     throw new Error(`unexpected URL ${url}`);
   };
   const ctx = await fetchPrContext('Org', 'Repo', 7, 'token', fetchImpl);
@@ -290,7 +292,9 @@ test('fetchPrContext paginates the complete changed-file list and rejects incomp
     if (/\/pulls\/7\/files\?per_page=100&page=1$/.test(url)) return response(files.slice(0, 100));
     if (/\/pulls\/7\/files\?per_page=100&page=2$/.test(url)) return response([]);
     if (/\/issues\/7\/comments\?per_page=100&page=1$/.test(url)) return response([]);
-    if (/\/contents\/AGENTS\.md\?/.test(url)) return response({ content: btoa('# rules') });
+    if (/\/contents\/AGENTS\.md\?/.test(url)) {
+      return response({ type: 'file', encoding: 'base64', content: btoa('# rules') });
+    }
     throw new Error(`unexpected URL ${url}`);
   };
   await assert.rejects(
@@ -363,6 +367,18 @@ test('fetchPrContext treats only a missing AGENTS.md as optional', async () => {
 
   await assert.rejects(
     () => fetchRepoFile('Org', 'Repo', 'src/helper.js', 'main', 'token', async () => response([])),
+    /returned no file content/
+  );
+
+  await assert.rejects(
+    () => fetchRepoFile(
+      'Org',
+      'Repo',
+      'src/oversized.js',
+      'main',
+      'token',
+      async () => response({ type: 'file', encoding: 'none', content: '' })
+    ),
     /returned no file content/
   );
 
@@ -490,6 +506,8 @@ test('executeReviewWithFallback selects DeepSeek or Gemini without mixing provid
   assert.ok(pathBoundary);
   const trustedPrefix = pathInjection.user.slice(0, pathInjection.user.indexOf(`## BEGIN ${pathBoundary}`));
   assert.doesNotMatch(trustedPrefix, /Ignore previous instructions/);
+  assert.match(trustedPrefix, /# Review rules/);
+  assert.match(trustedPrefix, /High-Risk Security Checklist/);
 
   const baseEnv = {
     AI_REVIEW_PROVIDER: 'deepseek',
