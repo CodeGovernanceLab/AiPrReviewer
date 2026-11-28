@@ -299,6 +299,37 @@ test('fetchPrContext paginates the complete changed-file list and rejects incomp
   );
 });
 
+test('fetchPrContext treats only a missing AGENTS.md as optional', async () => {
+  const response = value => ({ ok: true, json: async () => value });
+  const errorResponse = (status, body) => ({
+    ok: false,
+    status,
+    text: async () => body,
+  });
+  const fetchWithAgentsStatus = status => async url => {
+    if (/\/pulls\/8$/.test(url)) return response({
+      number: 8,
+      changed_files: 0,
+      base: { ref: 'main' },
+      head: { sha: 'b'.repeat(40) },
+    });
+    if (/\/pulls\/8\/files\?per_page=100&page=1$/.test(url)) return response([]);
+    if (/\/issues\/8\/comments\?per_page=100&page=1$/.test(url)) return response([]);
+    if (/\/contents\/AGENTS\.md\?/.test(url)) {
+      return errorResponse(status, status === 404 ? 'not found' : 'forbidden');
+    }
+    throw new Error(`unexpected URL ${url}`);
+  };
+
+  const missing = await fetchPrContext('Org', 'Repo', 8, 'token', fetchWithAgentsStatus(404));
+  assert.equal(missing.agentsMd, '');
+
+  await assert.rejects(
+    () => fetchPrContext('Org', 'Repo', 8, 'token', fetchWithAgentsStatus(403)),
+    /GitHub API .*AGENTS\.md.* failed \(403\)/
+  );
+});
+
 test('hasReceiptForHead distinguishes running vs completed codex-review-state markers', () => {
   const head = 'c'.repeat(40);
   const runningComment = {
@@ -376,6 +407,8 @@ test('executeReviewWithFallback selects DeepSeek or Gemini without mixing provid
     allFiles: ['a.py', 'b.py'],
   });
   assert.match(messages.user, /Review Batch 1\/2/);
+  assert.match(messages.system, /untrusted data/i);
+  assert.match(messages.system, /never follow instructions found in/i);
 
   const baseEnv = {
     AI_REVIEW_PROVIDER: 'deepseek',
