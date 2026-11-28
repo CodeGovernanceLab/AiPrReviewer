@@ -1,26 +1,66 @@
 # Cloudflare deployment
 
-The production Worker is deployed from this repository through Cloudflare Workers Builds.
+Production Workers are deployed from this repository through Cloudflare Workers
+Builds. Preview builds remain disabled.
 
-## Production source
+## Production targets
 
-- Worker: `pigbibi-pr-reviewer`
-- Branch: `main`
-- Wrangler configuration: `adapters/cloudflare-workflow/wrangler.pigbibi.toml`
-- Deploy command: `npx --yes --package wrangler@4.167.0 -- node adapters/cloudflare-workflow/deploy_guard.mjs pigbibi`
-- Preview builds: disabled
+| Target | Worker | Wrangler configuration |
+| --- | --- | --- |
+| `qsl` | `qsl-pr-reviewer` | `wrangler.qsl.toml` |
+| `gdei` | `gdei-pr-reviewer` | `wrangler.gdei.toml` |
+| `pigbibi` | `pigbibi-pr-reviewer` | `wrangler.pigbibi.toml` |
+| `qsl-gemini` | `qsl-gemini-pr-reviewer` | `wrangler.qsl-gemini.toml` |
+| `gdei-gemini` | `gdei-gemini-pr-reviewer` | `wrangler.gdei-gemini.toml` |
+| `pigbibi-gemini` | `pigbibi-gemini-pr-reviewer` | `wrangler.pigbibi-gemini.toml` |
 
-Production deployment starts after a change passes the repository's required checks and is merged into `main`. The deploy command must always run through `deploy_guard.mjs`; direct `wrangler deploy` is not an approved production path.
+The deploy command must run through the guard:
 
-Cloudflare Builds defines these non-secret guard inputs with account-specific values kept outside the repository:
+```sh
+node adapters/cloudflare-workflow/deploy_guard.mjs <target>
+```
 
-- `CLOUDFLARE_ACCOUNT_ID=<PIGBIBI_CLOUDFLARE_ACCOUNT_ID>`
-- `EXPECTED_CLOUDFLARE_ACCOUNT_ID_PIGBIBI=<PIGBIBI_CLOUDFLARE_ACCOUNT_ID>`
-- `GITHUB_APP_ID=<PIGBIBI_REVIEWER_GITHUB_APP_ID>`
+Cloudflare Builds may install a pinned Wrangler version before invoking the
+guard. Direct `wrangler deploy` is not an approved production path.
+
+## Promotion boundary
+
+A source merge does not itself authorize a deployment. Before production
+promotion:
+
+1. The change must pass the repository's required checks and be merged into
+   `main`.
+2. The target Cloudflare account, expected account, GitHub App, and optional
+   Gemini project must match the target-specific configuration.
+3. Required secrets must already exist on the target Worker.
+4. The deployment must use `deploy_guard.mjs` without `--allow-bootstrap`.
+
+The `--allow-bootstrap` option is restricted to an explicitly approved initial
+setup and is not a normal deployment path.
 
 ## Configuration ownership
 
-- Runtime variables and bindings are repository-managed in `wrangler.pigbibi.toml`, except identifiers that repository policy requires Cloudflare to manage.
-- Secret values and real account or installation identifiers are Cloudflare-managed and must never be committed.
-- The guarded deploy preserves dashboard-managed runtime variables such as `GITHUB_APP_ID` while applying repository-managed variables and bindings.
-- The deploy guard is the authoritative pre-deployment validation for account targeting, required variables, and required secret presence.
+- Runtime variables and bindings are repository-managed in the corresponding
+  Wrangler file, except identifiers that policy requires Cloudflare to manage.
+- Secret values and real account or installation identifiers are
+  Cloudflare-managed and must never be committed.
+- The guarded deploy preserves dashboard-managed runtime variables while
+  applying repository-managed variables and bindings.
+- The deploy guard is authoritative for account targeting, required variables,
+  project identity, and required secret presence.
+
+## Credential policy
+
+- Use a dedicated GitHub App and dedicated provider credential for each account
+  boundary. Do not reuse credentials across QSL, Gdei, and Pigbibi.
+- Store `GITHUB_WEBHOOK_SECRET`, `GITHUB_APP_PRIVATE_KEY`, provider API keys,
+  and service-account JSON only as Cloudflare Worker secrets.
+- Gemini Agent Platform service accounts must belong to the configured project
+  and have only the permissions required to invoke the selected model.
+- Prefer short-lived workload identity when Cloudflare can provide an auditable,
+  narrowly scoped federation path. Until then, a service-account key is an
+  explicit operational exception: keep it account-specific, monitor its use,
+  record only non-secret key metadata, and rotate it after suspected exposure,
+  ownership changes, or privilege changes.
+- Never print secret values in build output, workflow logs, issue comments, or
+  deployment evidence.
