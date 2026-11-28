@@ -73,7 +73,13 @@ export async function fetchRepoFile(
   fetchImpl = fetch,
   { allowUnavailableContent = false } = {}
 ) {
-  const safePath = validatedRepoFilePath(filePath);
+  let safePath;
+  try {
+    safePath = validatedRepoFilePath(filePath);
+  } catch (error) {
+    if (allowUnavailableContent) return '';
+    throw error;
+  }
   try {
     const encodedPath = safePath.split('/').map(encodeURIComponent).join('/');
     const doc = await ghFetch(
