@@ -17,7 +17,7 @@ Builds. Preview builds remain disabled.
 The deploy command must run through the guard:
 
 ```sh
-node adapters/cloudflare-workflow/deploy_guard.mjs <target>
+npx --yes --package wrangler@4.167.0 -- node adapters/cloudflare-workflow/deploy_guard.mjs <target>
 ```
 
 Cloudflare Builds must use that exact pinned Wrangler invocation. Direct `wrangler deploy`
