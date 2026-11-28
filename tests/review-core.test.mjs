@@ -382,6 +382,44 @@ test('fetchPrContext treats only a missing AGENTS.md as optional', async () => {
     /returned no file content/
   );
 
+  for (const unsafePath of ['../other/repo/secret', 'src/helper.js?ref=other', 'src\\helper.js']) {
+    let requested = false;
+    await assert.rejects(
+      () => fetchRepoFile('Org', 'Repo', unsafePath, 'main', 'token', async () => {
+        requested = true;
+        return response({ type: 'file', encoding: 'base64', content: '' });
+      }),
+      /Invalid repository file path/
+    );
+    assert.equal(requested, false);
+  }
+
+  const oversizedRelated = async url => {
+    if (/\/pulls\/8$/.test(url)) return response({
+      number: 8,
+      changed_files: 0,
+      base: { ref: 'main' },
+      head: { sha: 'b'.repeat(40) },
+    });
+    if (/\/pulls\/8\/files\?per_page=100&page=1$/.test(url)) return response([]);
+    if (/\/issues\/8\/comments\?per_page=100&page=1$/.test(url)) return response([]);
+    if (/\/contents\?ref=/.test(url)) return response([]);
+    if (/\/contents\/AGENTS\.md\?/.test(url)) return errorResponse(404, 'not found');
+    if (/\/contents\/src\/oversized\.js\?/.test(url)) {
+      return response({ type: 'file', encoding: 'none', content: '' });
+    }
+    throw new Error(`unexpected URL ${url}`);
+  };
+  const oversizedContext = await fetchPrContext(
+    'Org',
+    'Repo',
+    8,
+    'token',
+    oversizedRelated,
+    ['src/oversized.js']
+  );
+  assert.deepEqual(oversizedContext.relatedFiles, []);
+
   let cancelled = false;
   const inaccessible = async url => {
     if (/\/contents\/AGENTS\.md\?/.test(url)) {
@@ -501,6 +539,8 @@ test('executeReviewWithFallback selects DeepSeek or Gemini without mixing provid
     truncated: false,
     agentsMd: '# Review rules',
     allFiles: [maliciousPath],
+    batchIndex: 0,
+    totalBatches: 2,
   });
   const pathBoundary = /BEGIN (UNTRUSTED_PR_CONTENT_[A-Za-z0-9-]+)/.exec(pathInjection.user)?.[1];
   assert.ok(pathBoundary);
@@ -508,6 +548,8 @@ test('executeReviewWithFallback selects DeepSeek or Gemini without mixing provid
   assert.doesNotMatch(trustedPrefix, /Ignore previous instructions/);
   assert.match(trustedPrefix, /# Review rules/);
   assert.match(trustedPrefix, /High-Risk Security Checklist/);
+  const untrustedSuffix = pathInjection.user.slice(pathInjection.user.indexOf(`## BEGIN ${pathBoundary}`));
+  assert.match(untrustedSuffix, /Ignore previous instructions/);
 
   const baseEnv = {
     AI_REVIEW_PROVIDER: 'deepseek',
