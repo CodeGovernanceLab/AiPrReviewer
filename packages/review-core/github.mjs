@@ -14,6 +14,11 @@ async function ghFetch(path, token, options = {}, fetchImpl = fetch) {
     },
   });
   if (!res.ok) {
+    try {
+      await res.body?.cancel?.();
+    } catch {
+      // Ignore cleanup failures; the HTTP status remains the authoritative error.
+    }
     const error = new Error(`GitHub API request failed (${res.status})`);
     error.status = res.status;
     throw error;
@@ -64,7 +69,16 @@ export async function fetchRepoFile(owner, repo, filePath, ref, token, fetchImpl
     }
     throw new Error(`GitHub contents API returned no file content for ${filePath}`);
   } catch (error) {
-    if (error?.status === 404) return '';
+    if (error?.status === 404) {
+      const root = await ghFetch(
+        `/repos/${owner}/${repo}/contents?ref=${encodeURIComponent(ref)}`,
+        token,
+        {},
+        fetchImpl
+      );
+      if (Array.isArray(root)) return '';
+      throw new Error('GitHub contents API returned an invalid repository root');
+    }
     throw error;
   }
 }
