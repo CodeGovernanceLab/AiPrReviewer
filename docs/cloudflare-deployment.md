@@ -20,8 +20,8 @@ The deploy command must run through the guard:
 node adapters/cloudflare-workflow/deploy_guard.mjs <target>
 ```
 
-Cloudflare Builds may install a pinned Wrangler version before invoking the
-guard. Direct `wrangler deploy` is not an approved production path.
+Cloudflare Builds must use that exact pinned Wrangler invocation. Direct `wrangler deploy`
+or an unpinned Wrangler version is not an approved production path.
 
 ## Promotion boundary
 
