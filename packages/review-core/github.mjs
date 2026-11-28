@@ -55,9 +55,27 @@ function decodeBase64Utf8(b64) {
   return new TextDecoder().decode(bytes);
 }
 
-export async function fetchRepoFile(owner, repo, filePath, ref, token, fetchImpl = fetch) {
+function validatedRepoFilePath(filePath) {
+  if (typeof filePath !== 'string' || !filePath || filePath.startsWith('/')
+    || filePath.includes('\\') || /[?#\u0000-\u001f\u007f]/.test(filePath)
+    || filePath.split('/').some(segment => !segment || segment === '.' || segment === '..')) {
+    throw new Error('Invalid repository file path');
+  }
+  return filePath;
+}
+
+export async function fetchRepoFile(
+  owner,
+  repo,
+  filePath,
+  ref,
+  token,
+  fetchImpl = fetch,
+  { allowUnavailableContent = false } = {}
+) {
+  const safePath = validatedRepoFilePath(filePath);
   try {
-    const encodedPath = filePath.split('/').map(encodeURIComponent).join('/');
+    const encodedPath = safePath.split('/').map(encodeURIComponent).join('/');
     const doc = await ghFetch(
       `/repos/${owner}/${repo}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`,
       token,
@@ -67,7 +85,8 @@ export async function fetchRepoFile(owner, repo, filePath, ref, token, fetchImpl
     if (doc?.type === 'file' && doc.encoding === 'base64' && typeof doc.content === 'string') {
       return decodeBase64Utf8(doc.content);
     }
-    throw new Error(`GitHub contents API returned no file content for ${filePath}`);
+    if (allowUnavailableContent && doc?.type === 'file' && doc.encoding === 'none') return '';
+    throw new Error('GitHub contents API returned no file content');
   } catch (error) {
     if (error?.status === 404) {
       const root = await ghFetch(
@@ -98,7 +117,15 @@ export async function fetchPrContext(owner, repo, prNumber, token, fetchImpl = f
   const agentsMd = await fetchRepoFile(owner, repo, 'AGENTS.md', pr.base.ref, token, fetchImpl);
   const relatedFiles = [];
   for (const relPath of relatedPaths.slice(0, 3)) {
-    const content = await fetchRepoFile(owner, repo, relPath, pr.head.sha, token, fetchImpl);
+    const content = await fetchRepoFile(
+      owner,
+      repo,
+      relPath,
+      pr.head.sha,
+      token,
+      fetchImpl,
+      { allowUnavailableContent: true }
+    );
     if (content) relatedFiles.push({ path: relPath, content });
   }
   return { pr, files, comments, agentsMd, relatedFiles };
