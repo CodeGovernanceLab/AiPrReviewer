@@ -15,7 +15,9 @@ async function ghFetch(path, token, options = {}, fetchImpl = fetch) {
   });
   if (!res.ok) {
     const text = await res.text().catch(() => '');
-    throw new Error(`GitHub API ${path} failed (${res.status}): ${text.slice(0, 200)}`);
+    const error = new Error(`GitHub API ${path} failed (${res.status}): ${text.slice(0, 200)}`);
+    error.status = res.status;
+    throw error;
   }
   return res.json();
 }
@@ -58,13 +60,14 @@ export async function fetchRepoFile(owner, repo, filePath, ref, token, fetchImpl
       {},
       fetchImpl
     );
-    if (doc && doc.content) {
+    if (doc && typeof doc.content === 'string') {
       return decodeBase64Utf8(doc.content);
     }
-  } catch {
-    return '';
+    throw new Error(`GitHub contents API returned no file content for ${filePath}`);
+  } catch (error) {
+    if (error?.status === 404) return '';
+    throw error;
   }
-  return '';
 }
 
 export async function fetchPrContext(owner, repo, prNumber, token, fetchImpl = fetch, relatedPaths = []) {
@@ -100,4 +103,5 @@ export async function postPrComment(owner, repo, prNumber, body, token, fetchImp
     fetchImpl
   );
 }
+
 
