@@ -1,28 +1,41 @@
 # Contributing
 
-Thanks for contributing to `Pigbibi/PrGovernance`.
+Thanks for contributing to `Pigbibi/AiPrReviewer`.
 
-## Workflow
+## Development workflow
 
-1. Branch from `origin/main` using a short prefix such as `feat/`, `fix/`,
-   `docs/`, `refactor/`, `test/`, or `chore/`.
-2. Keep pull requests focused. Changes to `pr-governance/` affect downstream
-   repositories across `Pigbibi`, `GdeiAssistant`, and `QuantStrategyLab` on
-   their next pin update; preserve fail-closed behavior and keep changes backwards
-   compatible unless migration notes are included.
-3. Run the local test suites before pushing:
+1. Branch from the current `main` commit using a short prefix such as
+   `feat/`, `fix/`, `docs/`, `refactor/`, `test/`, `security/`, or
+   `chore/`.
+2. Keep each pull request focused and avoid mixing deployment or credential
+   changes with source-code changes.
+3. Run the local verification commands before pushing:
 
 ```sh
-python3 -m unittest discover -s local -p "test_*.py"
-for t in pr-governance/scripts/test-*.cjs; do node "$t"; done
-python3 -m unittest discover -s pr-governance/scripts -p "test_*.py"
-python3 local/check_hygiene.py --root .
+npm test
+find packages/review-core adapters/cloudflare-workflow adapters/local-cli \
+  -type f -name '*.mjs' -print0 | xargs -0 -n1 node --check
 ```
 
-## Pull Request Standards
+## Pull request requirements
 
-- Use English Conventional Commits (`feat`, `fix`, `docs`, `refactor`, `test`,
-  `chore`, `perf`, `ci`) with commit headers at most 72 characters.
-- Complete every section in `.github/pull_request_template.md`, listing the
-  exact commands run and observed results.
-- Never include real credentials, personal paths, or internal notes.
+- Use English Conventional Commit titles such as `feat`, `fix`, `docs`,
+  `refactor`, `test`, `security`, `chore`, `perf`, or `ci`.
+- Complete every section in `.github/pull_request_template.md`, including the
+  exact verification commands and observed results.
+- Changes to review-core, adapters, workflows, authentication, provider
+  routing, deployment guards, or security controls are high risk. They require
+  current-head review evidence and the repository governance clearance required
+  by the risk gate.
+- Do not weaken fail-closed behavior, reviewer identity checks, commit-SHA
+  binding, webhook verification, or least-privilege permissions without an
+  explicit migration rationale.
+- Never include real credentials, service-account JSON, private account IDs,
+  personal paths, or internal operational notes.
+
+## Deployment boundary
+
+Merging source code does not authorize deployment, secret rotation, GitHub App
+permission changes, or Cloudflare/Google Cloud account changes. Perform those
+operations separately with the deployment guard and the relevant account
+approval.
