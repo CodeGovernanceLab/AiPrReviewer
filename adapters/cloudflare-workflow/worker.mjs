@@ -196,7 +196,15 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
       const refPaths = extractReferencedPaths(ctx.files, 3);
       const relatedFiles = [];
       for (const relPath of refPaths) {
-        const content = await fetchRepoFile(owner, repo, relPath, headSha, token);
+        const content = await fetchRepoFile(
+          owner,
+          repo,
+          relPath,
+          headSha,
+          token,
+          fetch,
+          { allowUnavailableContent: true }
+        );
         if (content) relatedFiles.push({ path: relPath, content });
       }
       return {

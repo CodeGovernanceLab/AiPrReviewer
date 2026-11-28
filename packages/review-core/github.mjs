@@ -14,8 +14,14 @@ async function ghFetch(path, token, options = {}, fetchImpl = fetch) {
     },
   });
   if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    throw new Error(`GitHub API ${path} failed (${res.status}): ${text.slice(0, 200)}`);
+    try {
+      await res.body?.cancel?.();
+    } catch {
+      // Ignore cleanup failures; the HTTP status remains the authoritative error.
+    }
+    const error = new Error(`GitHub API request failed (${res.status})`);
+    error.status = res.status;
+    throw error;
   }
   return res.json();
 }
@@ -49,22 +55,62 @@ function decodeBase64Utf8(b64) {
   return new TextDecoder().decode(bytes);
 }
 
-export async function fetchRepoFile(owner, repo, filePath, ref, token, fetchImpl = fetch) {
+function validatedRepoFilePath(filePath) {
+  if (typeof filePath !== 'string' || !filePath || filePath.startsWith('/')
+    || filePath.includes('\\') || /[?#\u0000-\u001f\u007f]/.test(filePath)
+    || filePath.split('/').some(segment => !segment || segment === '.' || segment === '..')) {
+    throw new Error('Invalid repository file path');
+  }
+  return filePath;
+}
+
+export async function fetchRepoFile(
+  owner,
+  repo,
+  filePath,
+  ref,
+  token,
+  fetchImpl = fetch,
+  { allowUnavailableContent = false } = {}
+) {
+  let safePath;
   try {
-    const encodedPath = filePath.split('/').map(encodeURIComponent).join('/');
+    safePath = validatedRepoFilePath(filePath);
+  } catch (error) {
+    if (allowUnavailableContent) return '';
+    throw error;
+  }
+  try {
+    const encodedPath = safePath.split('/').map(encodeURIComponent).join('/');
     const doc = await ghFetch(
       `/repos/${owner}/${repo}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`,
       token,
       {},
       fetchImpl
     );
-    if (doc && doc.content) {
+    if (doc?.type === 'file' && doc.encoding === 'base64' && typeof doc.content === 'string') {
       return decodeBase64Utf8(doc.content);
     }
-  } catch {
-    return '';
+    if (allowUnavailableContent && (
+      Array.isArray(doc)
+      || doc?.type === 'symlink'
+      || doc?.type === 'submodule'
+      || (doc?.type === 'file' && doc.encoding === 'none')
+    )) return '';
+    throw new Error('GitHub contents API returned no file content');
+  } catch (error) {
+    if (error?.status === 404) {
+      const root = await ghFetch(
+        `/repos/${owner}/${repo}/contents?ref=${encodeURIComponent(ref)}`,
+        token,
+        {},
+        fetchImpl
+      );
+      if (Array.isArray(root)) return '';
+      throw new Error('GitHub contents API returned an invalid repository root');
+    }
+    throw error;
   }
-  return '';
 }
 
 export async function fetchPrContext(owner, repo, prNumber, token, fetchImpl = fetch, relatedPaths = []) {
@@ -82,7 +128,15 @@ export async function fetchPrContext(owner, repo, prNumber, token, fetchImpl = f
   const agentsMd = await fetchRepoFile(owner, repo, 'AGENTS.md', pr.base.ref, token, fetchImpl);
   const relatedFiles = [];
   for (const relPath of relatedPaths.slice(0, 3)) {
-    const content = await fetchRepoFile(owner, repo, relPath, pr.head.sha, token, fetchImpl);
+    const content = await fetchRepoFile(
+      owner,
+      repo,
+      relPath,
+      pr.head.sha,
+      token,
+      fetchImpl,
+      { allowUnavailableContent: true }
+    );
     if (content) relatedFiles.push({ path: relPath, content });
   }
   return { pr, files, comments, agentsMd, relatedFiles };
