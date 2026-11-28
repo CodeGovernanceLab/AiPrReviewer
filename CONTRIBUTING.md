@@ -13,9 +13,8 @@ Thanks for contributing to `Pigbibi/AiPrReviewer`.
 
 ```sh
 npm test
-for f in packages/review-core/*.mjs adapters/cloudflare-workflow/*.mjs adapters/local-cli/*.mjs; do
-  node --check "$f"
-done
+find packages/review-core adapters/cloudflare-workflow adapters/local-cli \
+  -type f -name '*.mjs' -print0 | xargs -0 -n1 node --check
 ```
 
 ## Pull request requirements
