@@ -64,7 +64,7 @@ export async function fetchRepoFile(owner, repo, filePath, ref, token, fetchImpl
       {},
       fetchImpl
     );
-    if (doc && typeof doc.content === 'string') {
+    if (doc?.type === 'file' && doc.encoding === 'base64' && typeof doc.content === 'string') {
       return decodeBase64Utf8(doc.content);
     }
     throw new Error(`GitHub contents API returned no file content for ${filePath}`);
