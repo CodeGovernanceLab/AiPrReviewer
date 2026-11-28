@@ -24,7 +24,6 @@ permissions:
   pull-requests: read
   issues: read
   statuses: write
-  actions: write
 
 jobs:
   record_label:
@@ -63,7 +62,6 @@ jobs:
       pull-requests: read
       issues: read
       statuses: write
-      actions: write
     concurrency:
       group: pr-governance-${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.pull_requests[0].number || inputs.pr_number || github.run_id }}
       cancel-in-progress: true
