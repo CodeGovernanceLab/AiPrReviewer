@@ -14,8 +14,7 @@ async function ghFetch(path, token, options = {}, fetchImpl = fetch) {
     },
   });
   if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    const error = new Error(`GitHub API ${path} failed (${res.status}): ${text.slice(0, 200)}`);
+    const error = new Error(`GitHub API request failed (${res.status})`);
     error.status = res.status;
     throw error;
   }
