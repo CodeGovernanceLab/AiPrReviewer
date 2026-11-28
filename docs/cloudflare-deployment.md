@@ -25,11 +25,14 @@ or an unpinned Wrangler version is not an approved production path.
 
 ## Promotion boundary
 
-A source merge does not itself authorize a deployment. Before production
-promotion:
+Merging an approved pull request into `main` is the production-promotion trigger
+for the connected Cloudflare Workers Builds. Therefore, merge approval also
+authorizes the resulting automatic deployment; do not merge when production
+promotion has not been authorized.
 
-1. The change must pass the repository's required checks and be merged into
-   `main`.
+Before merge and automatic production promotion:
+
+1. The change must pass the repository's required checks.
 2. The target Cloudflare account, expected account, GitHub App, and optional
    Gemini project must match the target-specific configuration.
 3. Required secrets must already exist on the target Worker.
