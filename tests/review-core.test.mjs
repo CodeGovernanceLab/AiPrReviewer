@@ -392,6 +392,21 @@ test('fetchPrContext treats only a missing AGENTS.md as optional', async () => {
       /Invalid repository file path/
     );
     assert.equal(requested, false);
+
+    const optionalContent = await fetchRepoFile(
+      'Org',
+      'Repo',
+      unsafePath,
+      'main',
+      'token',
+      async () => {
+        requested = true;
+        return response({ type: 'file', encoding: 'base64', content: '' });
+      },
+      { allowUnavailableContent: true }
+    );
+    assert.equal(optionalContent, '');
+    assert.equal(requested, false);
   }
 
   const oversizedRelated = async url => {
