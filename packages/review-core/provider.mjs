@@ -66,7 +66,7 @@ export function buildReviewMessages({
 
   const securityChecklistSection = highRiskPaths.length
     ? [
-        `## High-Risk Security Checklist (triggered by: ${highRiskPaths.slice(0, 10).join(', ')})`,
+        '## High-Risk Security Checklist',
         '1. Credentials, tokens, and signing secrets: verify none are hardcoded, echoed in logs, or leaked in error responses.',
         '2. AuthN/AuthZ and signature verification: verify privilege boundaries, HMAC/JWT checks, and fail-closed guards are not weakened or bypassed.',
         '3. External inputs: check for command injection, SQL/path traversal, SSRF, or unvalidated redirects.',
