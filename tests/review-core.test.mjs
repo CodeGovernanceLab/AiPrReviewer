@@ -420,6 +420,19 @@ test('fetchPrContext treats only a missing AGENTS.md as optional', async () => {
   );
   assert.deepEqual(oversizedContext.relatedFiles, []);
 
+  for (const unavailableDoc of [[], { type: 'symlink' }, { type: 'submodule' }]) {
+    const optionalContent = await fetchRepoFile(
+      'Org',
+      'Repo',
+      'src/optional-context',
+      'main',
+      'token',
+      async () => response(unavailableDoc),
+      { allowUnavailableContent: true }
+    );
+    assert.equal(optionalContent, '');
+  }
+
   let cancelled = false;
   const inaccessible = async url => {
     if (/\/contents\/AGENTS\.md\?/.test(url)) {
