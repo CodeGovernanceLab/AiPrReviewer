@@ -179,7 +179,7 @@ export function runDeployCli(argv = process.argv.slice(2), env = process.env) {
   const configPath = resolve(workflowDir, spec.config);
 
   if (dryRun) {
-    console.log(JSON.stringify({ status: 'guard_passed_dry_run', worker: spec.worker, accountId, config: spec.config, secretCount: secretNames.length }));
+    console.log(JSON.stringify({ status: 'guard_passed_dry_run', worker: spec.worker, config: spec.config, secretCount: secretNames.length }));
     return;
   }
 
