@@ -37,7 +37,7 @@ jobs:
       statuses: write
     steps:
       - name: Record label head
-        uses: Pigbibi/PrGovernance/pr-governance@be53dc11553bb295a52bfef07bbe61a482e93d55
+        uses: Pigbibi/PrGovernance/pr-governance@5f42fa896c18a2b2829c22f6cceb91cf245ba4d3
         env:
           GOVERNANCE_OWNER_ID: ${{ vars.RISK_GATE_OWNER_ID }}
           GOVERNANCE_OWNER_LOGIN: ${{ vars.RISK_GATE_OWNER }}
@@ -67,7 +67,7 @@ jobs:
       cancel-in-progress: true
     steps:
       - name: Evaluate
-        uses: Pigbibi/PrGovernance/pr-governance@be53dc11553bb295a52bfef07bbe61a482e93d55
+        uses: Pigbibi/PrGovernance/pr-governance@5f42fa896c18a2b2829c22f6cceb91cf245ba4d3
         env:
           GOVERNANCE_OWNER_ID: ${{ vars.RISK_GATE_OWNER_ID }}
           GOVERNANCE_OWNER_LOGIN: ${{ vars.RISK_GATE_OWNER }}
