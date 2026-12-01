@@ -10,6 +10,9 @@ Builds. Preview builds remain disabled.
 | `qsl` | `qsl-pr-reviewer` | `wrangler.qsl.toml` |
 | `gdei` | `gdei-pr-reviewer` | `wrangler.gdei.toml` |
 | `pigbibi` | `pigbibi-pr-reviewer` | `wrangler.pigbibi.toml` |
+| `qsl-opencode` | `qsl-opencode-pr-reviewer` | `wrangler.qsl-opencode.toml` |
+| `gdei-opencode` | `gdei-opencode-pr-reviewer` | `wrangler.gdei-opencode.toml` |
+| `pigbibi-opencode` | `pigbibi-opencode-pr-reviewer` | `wrangler.pigbibi-opencode.toml` |
 | `qsl-gemini` | `qsl-gemini-pr-reviewer` | `wrangler.qsl-gemini.toml` |
 | `gdei-gemini` | `gdei-gemini-pr-reviewer` | `wrangler.gdei-gemini.toml` |
 | `pigbibi-gemini` | `pigbibi-gemini-pr-reviewer` | `wrangler.pigbibi-gemini.toml` |

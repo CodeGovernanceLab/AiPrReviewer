@@ -4,20 +4,14 @@ compatibility_date = "2026-01-01"
 
 [vars]
 AI_REVIEW_PROVIDER = "deepseek"
-AI_REVIEW_PROVIDER_ROLE = "primary"
+AI_REVIEW_PROVIDER_ROLE = "fallback"
 DEEPSEEK_MODEL = "deepseek-flash"
 REVIEWER_LOGIN = "qsl-ai-reviewer[bot]"
-CODEX_PROBE_MINUTES = "2"
-FALLBACK_WAIT_MINUTES = "12"
+FALLBACK_GRACE_MINUTES = "10"
 REVIEW_MENTION_HANDLE = "@qsl-ai-reviewer review"
-TRUSTED_REVIEWERS_JSON = '{"qsl-gemini-reviewer[bot]":["gemini"]}'
-
-[[kv_namespaces]]
-binding = "ROUTE_STATE_KV"
-id = "ce6ef4bb7e8447d1b6b6f82dae8875a6"
+TRUSTED_REVIEWERS_JSON = '{"qsl-opencode-reviewer[bot]":["opencode"]}'
 
 [[workflows]]
 name = "qsl-pr-review-workflow"
 binding = "PR_REVIEW_WORKFLOW"
 class_name = "PrReviewWorkflow"
-

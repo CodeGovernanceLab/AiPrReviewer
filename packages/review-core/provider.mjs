@@ -135,17 +135,22 @@ export function parseVerdict(rawText) {
   };
 }
 
-export async function runDeepSeekReview({ apiKey, baseUrl, model, messages }, fetchImpl = fetch) {
-  const endpoint = baseUrl || 'https://api.deepseek.com/chat/completions';
-  const modelName = model || 'deepseek-flash';
+async function runOpenAiCompatibleReview({
+  apiKey,
+  endpoint,
+  model,
+  messages,
+  extraHeaders = {},
+}, fetchImpl = fetch) {
   const res = await fetchImpl(endpoint, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${apiKey}`,
+      ...extraHeaders,
     },
     body: JSON.stringify({
-      model: modelName,
+      model,
       temperature: 0.1,
       response_format: { type: 'json_object' },
       messages: [
@@ -159,6 +164,64 @@ export async function runDeepSeekReview({ apiKey, baseUrl, model, messages }, fe
   }
   const data = await res.json();
   return parseVerdict(data?.choices?.[0]?.message?.content);
+}
+
+export async function runDeepSeekReview({ apiKey, baseUrl, model, messages }, fetchImpl = fetch) {
+  return runOpenAiCompatibleReview({
+    apiKey,
+    endpoint: baseUrl || 'https://api.deepseek.com/chat/completions',
+    model: model || 'deepseek-flash',
+    messages,
+  }, fetchImpl);
+}
+
+function assertOpenCodeModel(model) {
+  const modelName = String(model || '').trim();
+  if (!modelName) throw new Error('OPENCODE_MODEL is required');
+  if (/^replace-with-/i.test(modelName)) {
+    throw new Error('OPENCODE_MODEL must not be a placeholder (replace-with-*); set a real model');
+  }
+  if (/deepseek/i.test(modelName)) {
+    throw new Error('OPENCODE_MODEL must not be a DeepSeek model: the primary and fallback providers must be different model families');
+  }
+  return modelName;
+}
+
+export async function buildOpenCodeSessionId({ repo, prNumber, headSha }) {
+  const material = `${String(repo || '').toLowerCase()}|${prNumber ?? ''}|${headSha || ''}`;
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(material));
+  const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+  return `ses_${hex.slice(0, 24)}`;
+}
+
+export async function runOpenCodeReview({
+  apiKey,
+  baseUrl,
+  model,
+  messages,
+  repo,
+  project,
+  pr,
+  prNumber,
+  headSha,
+}, fetchImpl = fetch) {
+  const modelName = assertOpenCodeModel(model);
+  if (!apiKey) throw new Error('Missing OPENCODE_API_KEY');
+  const sessionId = await buildOpenCodeSessionId({
+    repo: repo || project,
+    prNumber: prNumber ?? pr?.number,
+    headSha,
+  });
+  return runOpenAiCompatibleReview({
+    apiKey,
+    endpoint: baseUrl || 'https://opencode.ai/inference/go/openai/v1/chat/completions',
+    model: modelName,
+    messages,
+    extraHeaders: {
+      'User-Agent': 'pr-reviewer/1.0',
+      'x-opencode-session': sessionId,
+    },
+  }, fetchImpl);
 }
 
 export async function runGeminiReview({
@@ -295,7 +358,7 @@ export function mergeBatchVerdicts(batchResults) {
 }
 
 export async function executeReviewWithFallback(
-  { env, messages, getGcpToken = getGcpAccessToken },
+  { env, messages, getGcpToken = getGcpAccessToken, repo, project, pr, prNumber, headSha },
   fetchImpl = fetch
 ) {
   const provider = String(env.AI_REVIEW_PROVIDER || 'deepseek').trim().toLowerCase();
@@ -347,6 +410,20 @@ export async function executeReviewWithFallback(
         if (!retryable || index === candidates.length - 1) throw error;
       }
     }
+  }
+  if (provider === 'opencode') {
+    const model = assertOpenCodeModel(env.OPENCODE_MODEL);
+    if (!env.OPENCODE_API_KEY) throw new Error('No OpenCode review credentials configured');
+    const verdict = await runOpenCodeReview({
+      apiKey: env.OPENCODE_API_KEY,
+      baseUrl: env.OPENCODE_BASE_URL,
+      model,
+      messages,
+      repo: repo || project || env.GITHUB_REPOSITORY,
+      prNumber: prNumber ?? pr?.number,
+      headSha,
+    }, fetchImpl);
+    return { verdict, provider, model };
   }
   if (provider !== 'deepseek') throw new Error(`Unsupported API review provider: ${provider}`);
   if (!env.DEEPSEEK_API_KEY) throw new Error('No DeepSeek review credentials configured');

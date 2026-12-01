@@ -1,5 +1,5 @@
 // Cloudflare Worker + Cloudflare Workflows adapter for AiPrReviewer.
-// Uses Workflow steps so network I/O (DeepSeek API) consumes 0ms CPU and is not
+// Uses Workflow steps so network I/O (provider API) consumes 0ms CPU and is not
 // limited by Workers Free 30s waitUntil wall-clock timeout.
 
 import { WorkflowEntrypoint } from 'cloudflare:workers';
@@ -8,9 +8,6 @@ import { getInstallationToken, fetchPrContext, fetchRepoFile, postPrComment } fr
 import {
   collectTrustedReviewProviders,
   reviewerProvidersFromEnv,
-  isReviewInProgressForHead,
-  detectQuotaProviders,
-  detectActiveSubscriptionProviders,
   extractReferencedPaths,
   buildReviewBatches,
   shouldSkipPrState,
@@ -24,42 +21,87 @@ import {
   mergeBatchVerdicts,
 } from '../../packages/review-core/provider.mjs';
 import {
+  enabledSubscriptionProviders,
+  fallbackGraceMinutesFromEnv,
   flagsFromEnv,
-  selectAdaptiveRoute,
-  shouldRunApiReviewer,
-  updateCircuitState,
+  normalizeApiReviewerRole,
+  planApiReviewer,
 } from '../../packages/review-core/route.mjs';
 import { formatReceiptComment } from '../../packages/review-core/receipt.mjs';
 
-async function loadCircuitState(env, scope) {
-  if (!env?.ROUTE_STATE_KV) return {};
-  try {
-    const [codex, claude] = await Promise.all([
-      env.ROUTE_STATE_KV.get(`route:v2:${scope}:codex`, 'json'),
-      env.ROUTE_STATE_KV.get(`route:v2:${scope}:claude`, 'json'),
-    ]);
-    return {
-      ...(codex ? { codex } : {}),
-      ...(claude ? { claude } : {}),
-    };
-  } catch {
-    return {};
-  }
-}
+async function checkReviewQuorum({
+  env,
+  owner,
+  repo,
+  prNumber,
+  installationId,
+  headSha,
+  allowDraft,
+  provider,
+  providerRole,
+  forceProvider,
+  graceMinutes,
+  waitedForFallback,
+  enabledSubscriptions,
+}) {
+  const jwt = await createAppJwt(env.GITHUB_APP_ID, env.GITHUB_APP_PRIVATE_KEY);
+  const token = await getInstallationToken(jwt, installationId);
+  const ctx = await fetchPrContext(owner, repo, prNumber, token);
+  if (shouldSkipPrState(ctx.pr, { allowDraft })) return { skip: true, reason: 'closed_or_draft' };
+  if (ctx.pr.head.sha !== headSha) return { skip: true, reason: 'stale_head' };
 
-async function saveProviderStates(env, scope, updates) {
-  if (!env?.ROUTE_STATE_KV) return;
-  try {
-    await Promise.all(
-      Object.entries(updates).map(([provider, entry]) =>
-        env.ROUTE_STATE_KV.put(`route:v2:${scope}:${provider}`, JSON.stringify(entry), {
-          expirationTtl: 7 * 24 * 60 * 60,
-        })
-      )
-    );
-  } catch {
-    // Non-fatal: KV write failure must not block PR review.
+  const reviewerProviders = reviewerProvidersFromEnv(env);
+  const existingProviders = collectTrustedReviewProviders(ctx.comments, headSha, {
+    reviewerProviders,
+    enabledSubscriptionProviders: enabledSubscriptions,
+  });
+  const requiredProviders = requiredProviderCountForReview({
+    allFiles: reviewPathsFromFiles(ctx.files),
+  });
+  const decision = planApiReviewer({
+    provider,
+    role: providerRole,
+    existingProviders,
+    requiredProviders,
+    forceProvider,
+    graceMinutes,
+    waitedForFallback,
+  });
+  if (!decision.run) {
+    return {
+      skip: true,
+      reason: decision.reason,
+      waitMinutes: decision.waitMinutes,
+    };
   }
+
+  const { batches, allReviewableFiles, truncated } = buildReviewBatches(ctx.files);
+  if (!batches.length) return { skip: true, reason: 'empty_diff' };
+  const refPaths = extractReferencedPaths(ctx.files, 3);
+  const relatedFiles = [];
+  for (const relPath of refPaths) {
+    const content = await fetchRepoFile(
+      owner,
+      repo,
+      relPath,
+      headSha,
+      token,
+      fetch,
+      { allowUnavailableContent: true }
+    );
+    if (content) relatedFiles.push({ path: relPath, content });
+  }
+  return {
+    skip: false,
+    pr: { number: ctx.pr.number, title: ctx.pr.title, body: ctx.pr.body || '' },
+    agentsMd: ctx.agentsMd || '',
+    relatedFiles,
+    batches,
+    allReviewableFiles,
+    truncated,
+    existingProviders,
+    requiredProviders,
+  };
 }
 
 export class PrReviewWorkflow extends WorkflowEntrypoint {
@@ -70,156 +112,40 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
       prNumber,
       installationId,
       headSha,
-      immediate,
       forceProvider = false,
       allowDraft = false,
     } = event.payload;
-    const waitMinutes = Number(this.env.FALLBACK_WAIT_MINUTES ?? '12');
-    const probeMinutes = Math.min(waitMinutes, Number(this.env.CODEX_PROBE_MINUTES ?? '2'));
-    const flags = flagsFromEnv(this.env);
-    const scope = `${owner}/${repo}`.toLowerCase();
     const provider = String(this.env.AI_REVIEW_PROVIDER || 'deepseek').trim().toLowerCase();
-    const providerRole = String(this.env.AI_REVIEW_PROVIDER_ROLE || 'primary').trim().toLowerCase();
-    const reviewerProviders = reviewerProvidersFromEnv(this.env);
-    const circuitState = await step.do('load-route-state', () => loadCircuitState(this.env, scope));
-    const route = selectAdaptiveRoute({
-      codexMode: flags.codexMode,
-      claudeMode: flags.claudeMode,
-      circuitState,
+    const providerRole = normalizeApiReviewerRole(this.env.AI_REVIEW_PROVIDER_ROLE || 'primary');
+    const graceMinutes = fallbackGraceMinutesFromEnv(this.env);
+    const enabledSubscriptions = enabledSubscriptionProviders(flagsFromEnv(this.env));
+    const contextFor = waitedForFallback => ({
+      env: this.env,
+      owner,
+      repo,
+      prNumber,
+      installationId,
+      headSha,
+      allowDraft,
+      provider,
+      providerRole,
+      forceProvider,
+      graceMinutes,
+      waitedForFallback,
+      enabledSubscriptions,
     });
 
-    if (!immediate && route.kind === 'subscription' && waitMinutes > 0) {
-      if (probeMinutes > 0) {
-        await step.sleep('probe-primary-reviewer', `${probeMinutes} minutes`);
-      }
-
-      const probe = await step.do('check-primary-reviewer', async () => {
-        const jwt = await createAppJwt(this.env.GITHUB_APP_ID, this.env.GITHUB_APP_PRIVATE_KEY);
-        const token = await getInstallationToken(jwt, installationId);
-        const ctx = await fetchPrContext(owner, repo, prNumber, token);
-        if (shouldSkipPrState(ctx.pr, { allowDraft })) return { proceed: false, reason: 'closed_or_draft' };
-        if (ctx.pr.head.sha !== headSha) return { proceed: false, reason: 'stale_head' };
-
-        const now = Date.now();
-        const minTimestampByProvider = Object.fromEntries(
-          Object.entries(circuitState).map(([p, entry]) => [p, entry?.updatedAt || 0])
-        );
-        const activeProviders = detectActiveSubscriptionProviders(ctx.comments, headSha, { minTimestampByProvider });
-        const existingProviders = collectTrustedReviewProviders(ctx.comments, headSha, { reviewerProviders });
-        const requiredProviders = requiredProviderCountForReview({
-          allFiles: reviewPathsFromFiles(ctx.files),
-        });
-        const needsApiProvider = shouldRunApiReviewer({
-          provider,
-          role: providerRole,
-          existingProviders,
-          requiredProviders,
-          forceProvider,
-        });
-        if (!needsApiProvider) {
-          if (activeProviders.length) {
-            await saveProviderStates(this.env, scope, updateCircuitState({}, { activeProviders, now }));
-          }
-          return { proceed: false, reason: 'review_quorum_satisfied' };
-        }
-
-        const quotaProviders = detectQuotaProviders(ctx.comments, { now })
-          .filter(p => route.providers.includes(p));
-        const running = isReviewInProgressForHead(ctx.comments, headSha, { reviewerProviders });
-
-        if (running) {
-          const updates = updateCircuitState({}, { activeProviders, quotaProviders, now });
-          if (Object.keys(updates).length) {
-            await saveProviderStates(this.env, scope, updates);
-          }
-          return {
-            proceed: true,
-            waitRemainingMinutes: Math.max(0, waitMinutes - probeMinutes),
-          };
-        }
-
-        const inactiveProviders = route.autoProbed.filter(p => !quotaProviders.includes(p));
-        const updates = updateCircuitState({}, { quotaProviders, inactiveProviders, now });
-        if (Object.keys(updates).length) {
-          await saveProviderStates(this.env, scope, updates);
-        }
-        return { proceed: true, waitRemainingMinutes: 0 };
-      });
-
-      if (!probe.proceed) {
-        return { status: 'skipped', reason: probe.reason };
-      }
-
-      if (probe.waitRemainingMinutes > 0) {
-        await step.sleep('wait-active-primary', `${probe.waitRemainingMinutes} minutes`);
-      }
-    }
-
-    // A secondary App is a resilience backstop, not a parallel cost multiplier.
-    // Give the primary API reviewer time to publish before the final quorum check.
-    if (!forceProvider && providerRole === 'secondary') {
-      const secondaryGraceMinutes = Number(this.env.SECONDARY_GRACE_MINUTES ?? '3');
-      if (secondaryGraceMinutes > 0) {
-        await step.sleep('wait-primary-api-reviewer', `${secondaryGraceMinutes} minutes`);
-      }
-    }
-
-    const reviewContext = await step.do('fetch-pr-context', async () => {
-      const jwt = await createAppJwt(this.env.GITHUB_APP_ID, this.env.GITHUB_APP_PRIVATE_KEY);
-      const token = await getInstallationToken(jwt, installationId);
-      const ctx = await fetchPrContext(owner, repo, prNumber, token);
-      if (shouldSkipPrState(ctx.pr, { allowDraft })) return { skip: true, reason: 'closed_or_draft' };
-      if (ctx.pr.head.sha !== headSha) return { skip: true, reason: 'stale_head' };
-      const now = Date.now();
-      const minTimestampByProvider = Object.fromEntries(
-        Object.entries(circuitState).map(([p, entry]) => [p, entry?.updatedAt || 0])
+    let reviewContext = await step.do(
+      'check-review-quorum',
+      () => checkReviewQuorum(contextFor(false))
+    );
+    if (reviewContext.skip && reviewContext.waitMinutes > 0) {
+      await step.sleep('wait-fallback-grace', `${reviewContext.waitMinutes} minutes`);
+      reviewContext = await step.do(
+        'recheck-review-quorum',
+        () => checkReviewQuorum(contextFor(true))
       );
-      const activeProviders = detectActiveSubscriptionProviders(ctx.comments, headSha, { minTimestampByProvider });
-      const quotaProviders = detectQuotaProviders(ctx.comments, { now });
-      const updates = updateCircuitState({}, { activeProviders, quotaProviders, now });
-      if (Object.keys(updates).length) {
-        await saveProviderStates(this.env, scope, updates);
-      }
-      const existingProviders = collectTrustedReviewProviders(ctx.comments, headSha, { reviewerProviders });
-      const requiredProviders = requiredProviderCountForReview({
-        allFiles: reviewPathsFromFiles(ctx.files),
-      });
-      if (!shouldRunApiReviewer({
-        provider,
-        role: providerRole,
-        existingProviders,
-        requiredProviders,
-        forceProvider,
-      })) return { skip: true, reason: 'review_quorum_satisfied' };
-      const { batches, allReviewableFiles, truncated } = buildReviewBatches(ctx.files);
-      if (!batches.length) return { skip: true, reason: 'empty_diff' };
-      const refPaths = extractReferencedPaths(ctx.files, 3);
-      const relatedFiles = [];
-      for (const relPath of refPaths) {
-        const content = await fetchRepoFile(
-          owner,
-          repo,
-          relPath,
-          headSha,
-          token,
-          fetch,
-          { allowUnavailableContent: true }
-        );
-        if (content) relatedFiles.push({ path: relPath, content });
-      }
-      return {
-        skip: false,
-        pr: { number: ctx.pr.number, title: ctx.pr.title, body: ctx.pr.body || '' },
-        agentsMd: ctx.agentsMd || '',
-        relatedFiles,
-        batches,
-        allReviewableFiles,
-        truncated,
-        existingProviders,
-        requiredProviders,
-      };
-    });
-
+    }
     if (reviewContext.skip) {
       return { status: 'skipped', reason: reviewContext.reason };
     }
@@ -242,6 +168,9 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
         return executeReviewWithFallback({
           env: this.env,
           messages,
+          repo: `${owner}/${repo}`,
+          prNumber,
+          headSha,
         });
       });
       batchResults.push(result);
@@ -322,4 +251,3 @@ export default {
     return Response.json({ accepted: true, instanceId }, { status: 202 });
   },
 };
-

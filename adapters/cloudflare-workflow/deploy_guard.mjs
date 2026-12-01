@@ -24,6 +24,27 @@ export const TARGET_WORKERS = Object.freeze({
     expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_PIGBIBI',
     providerSecrets: ['DEEPSEEK_API_KEY'],
   }),
+  'qsl-opencode': Object.freeze({
+    config: 'wrangler.qsl-opencode.toml',
+    worker: 'qsl-opencode-pr-reviewer',
+    githubAppIdEnv: 'QSL_OPENCODE_GITHUB_APP_ID',
+    expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_QSL_OPENCODE',
+    providerSecrets: ['OPENCODE_API_KEY'],
+  }),
+  'gdei-opencode': Object.freeze({
+    config: 'wrangler.gdei-opencode.toml',
+    worker: 'gdei-opencode-pr-reviewer',
+    githubAppIdEnv: 'GDEI_OPENCODE_GITHUB_APP_ID',
+    expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_GDEI_OPENCODE',
+    providerSecrets: ['OPENCODE_API_KEY'],
+  }),
+  'pigbibi-opencode': Object.freeze({
+    config: 'wrangler.pigbibi-opencode.toml',
+    worker: 'pigbibi-opencode-pr-reviewer',
+    githubAppIdEnv: 'PIGBIBI_OPENCODE_GITHUB_APP_ID',
+    expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_PIGBIBI_OPENCODE',
+    providerSecrets: ['OPENCODE_API_KEY'],
+  }),
   'qsl-gemini': Object.freeze({
     config: 'wrangler.qsl-gemini.toml',
     worker: 'qsl-gemini-pr-reviewer',

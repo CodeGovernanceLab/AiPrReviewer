@@ -80,13 +80,32 @@ function trustedSubscriptionProvider(user) {
   return null;
 }
 
+function singleProviderForLogin(login, providers) {
+  const values = Array.isArray(providers) ? providers : [providers];
+  const valid = [...new Set(
+    values.map(value => String(value || '').trim().toLowerCase()).filter(Boolean)
+  )];
+  if (valid.length > 1) {
+    throw new Error(
+      `Reviewer login "${login}" maps to multiple providers (${valid.join(', ')}); `
+      + 'each login must map to exactly one provider'
+    );
+  }
+  return valid;
+}
+
 function normalizedReviewerProviders(reviewerProviders = {}) {
   const normalized = new Map();
   for (const [login, providers] of Object.entries(reviewerProviders || {})) {
     const key = String(login || '').trim().toLowerCase();
-    const values = Array.isArray(providers) ? providers : [providers];
-    const valid = values.map(value => String(value || '').trim().toLowerCase()).filter(Boolean);
-    if (key && valid.length) normalized.set(key, new Set(valid));
+    const valid = singleProviderForLogin(key, providers);
+    if (!key || !valid.length) continue;
+    // Case variants of one login must not map to different providers.
+    const prior = normalized.get(key);
+    if (prior && !prior.has(valid[0])) {
+      throw new Error(`Reviewer login "${key}" maps to multiple providers; each login must map to exactly one provider`);
+    }
+    normalized.set(key, new Set(valid));
   }
   return normalized;
 }
@@ -125,13 +144,43 @@ function completedReceiptProvider(comment, headSha, reviewerProviders) {
 export function collectTrustedReviewProviders(
   comments = [],
   headSha = '',
-  { reviewerProviders = {} } = {}
+  {
+    reviewerProviders = {},
+    enabledSubscriptionProviders,
+    codexEnabled,
+    claudeEnabled,
+  } = {}
 ) {
   const trusted = normalizedReviewerProviders(reviewerProviders);
+  let configuredSubscriptions = enabledSubscriptionProviders;
+  if (configuredSubscriptions == null && (codexEnabled !== undefined || claudeEnabled !== undefined)) {
+    configuredSubscriptions = [];
+    if (codexEnabled === true) configuredSubscriptions.push('codex');
+    if (claudeEnabled === true) configuredSubscriptions.push('claude');
+  }
+  const enabledSubscriptions = new Set(
+    (configuredSubscriptions == null
+      ? ['codex', 'claude']
+      : typeof configuredSubscriptions === 'string'
+        ? [configuredSubscriptions]
+        : [...configuredSubscriptions])
+      .map(value => String(value || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+
+  const seenLogins = new Set();
   const providers = new Set();
   for (const comment of comments) {
+    const login = String(comment?.user?.login || '').trim().toLowerCase();
+    if (!login || seenLogins.has(login)) continue;
     const provider = completedReceiptProvider(comment, headSha, trusted);
-    if (provider) providers.add(provider);
+    if (!provider) continue;
+    // Gate by the resolved provider label, not the built-in login, so a custom
+    // App mapped to a subscription provider cannot bypass its disabled flag.
+    if ((provider === 'codex' || provider === 'claude') && !enabledSubscriptions.has(provider)) continue;
+    // One reviewer identity contributes at most one provider toward quorum.
+    seenLogins.add(login);
+    providers.add(provider);
   }
   return [...providers].sort();
 }
@@ -150,17 +199,29 @@ export function reviewerProvidersFromEnv(env = {}) {
       throw new Error('Invalid TRUSTED_REVIEWERS_JSON');
     }
     for (const [login, providers] of Object.entries(parsed)) {
+      const key = String(login || '').trim().toLowerCase();
       const values = Array.isArray(providers) ? providers : [providers];
-      if (!String(login || '').trim() || !values.length || values.some(value => !String(value || '').trim())) {
+      if (!key || !values.length || values.some(value => !String(value || '').trim())) {
         throw new Error('Invalid TRUSTED_REVIEWERS_JSON');
       }
-      mapping[String(login).trim().toLowerCase()] = values.map(value => String(value).trim().toLowerCase());
+      const single = singleProviderForLogin(key, values);
+      if (mapping[key] && mapping[key][0] !== single[0]) {
+        throw new Error(`Reviewer login "${key}" maps to multiple providers; each login must map to exactly one provider`);
+      }
+      mapping[key] = single;
     }
   }
   const selfLogin = String(env.REVIEWER_LOGIN || '').trim().toLowerCase();
   const selfProvider = String(env.AI_REVIEW_PROVIDER || 'deepseek').trim().toLowerCase();
   if (selfLogin) {
-    mapping[selfLogin] = [...new Set([...(mapping[selfLogin] || []), selfProvider])];
+    const configured = mapping[selfLogin] || [];
+    if (configured.length && configured[0] !== selfProvider) {
+      throw new Error(
+        `Reviewer login "${selfLogin}" maps to multiple providers (${configured[0]}, ${selfProvider}); `
+        + 'each login must map to exactly one provider'
+      );
+    }
+    mapping[selfLogin] = [selfProvider];
   }
   return mapping;
 }
