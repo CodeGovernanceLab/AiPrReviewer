@@ -1500,6 +1500,8 @@ test('symlinked local CLI entrypoint still executes main', () => {
         encoding: 'utf8',
         env: {
           ...process.env,
+          CODEX_REVIEW_ENABLED: '',
+          CLAUDE_REVIEW_ENABLED: '',
           LOCAL_REVIEWER_APP_ID: '',
           LOCAL_REVIEWER_INSTALLATION_ID: '',
           LOCAL_REVIEWER_PRIVATE_KEY: '',
@@ -1899,3 +1901,29 @@ test('isDocOnlyChange calibrates doc-only prompts and parseVerdict suppresses lo
 });
 
 
+
+test('case-variant reviewer logins cannot map to different providers', () => {
+  assert.throws(
+    () => reviewerProvidersFromEnv({ TRUSTED_REVIEWERS_JSON: JSON.stringify({ 'A[bot]': 'deepseek', 'a[bot]': 'opencode' }) }),
+    /maps to multiple providers/
+  );
+  assert.throws(
+    () => collectTrustedReviewProviders([], 'abc', { reviewerProviders: { 'A[bot]': 'deepseek', 'a[bot]': 'opencode' } }),
+    /maps to multiple providers/
+  );
+});
+
+test('local CLI does not run when the refreshed head is unknown', async () => {
+  const result = await decideLocalReview({
+    provider: 'deepseek',
+    role: 'fallback',
+    existingProviders: [],
+    requiredProviders: 1,
+    graceMinutes: 10,
+    headSha: '1'.repeat(40),
+    refreshProviders: async () => ({ providers: [], headSha: '' }),
+    wait: async () => {},
+  });
+  assert.equal(result.decision.run, false);
+  assert.equal(result.decision.reason, 'head_superseded');
+});

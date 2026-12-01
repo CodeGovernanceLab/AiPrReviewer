@@ -86,7 +86,8 @@ export async function decideLocalReview({
     const refreshed = await refreshProviders();
     if (refreshed && !Array.isArray(refreshed)) {
       const refreshedHeadSha = String(refreshed.headSha || '');
-      if (headSha && refreshedHeadSha && refreshedHeadSha !== headSha) {
+      // An unknown refreshed head cannot prove the cached head is still current.
+      if (headSha && refreshedHeadSha !== headSha) {
         return {
           decision: { run: false, waitMinutes: 0, role, reason: 'head_superseded' },
           existingProviders: providers,
@@ -121,7 +122,7 @@ export async function refreshPrAfterWait({
     token,
     ctx,
     headSha,
-    superseded: Boolean(expectedHeadSha && headSha && headSha !== expectedHeadSha),
+    superseded: Boolean(expectedHeadSha && headSha !== expectedHeadSha),
   };
 }
 

@@ -99,7 +99,13 @@ function normalizedReviewerProviders(reviewerProviders = {}) {
   for (const [login, providers] of Object.entries(reviewerProviders || {})) {
     const key = String(login || '').trim().toLowerCase();
     const valid = singleProviderForLogin(key, providers);
-    if (key && valid.length) normalized.set(key, new Set(valid));
+    if (!key || !valid.length) continue;
+    // Case variants of one login must not map to different providers.
+    const prior = normalized.get(key);
+    if (prior && !prior.has(valid[0])) {
+      throw new Error(`Reviewer login "${key}" maps to multiple providers; each login must map to exactly one provider`);
+    }
+    normalized.set(key, new Set(valid));
   }
   return normalized;
 }
@@ -198,7 +204,11 @@ export function reviewerProvidersFromEnv(env = {}) {
       if (!key || !values.length || values.some(value => !String(value || '').trim())) {
         throw new Error('Invalid TRUSTED_REVIEWERS_JSON');
       }
-      mapping[key] = singleProviderForLogin(key, values);
+      const single = singleProviderForLogin(key, values);
+      if (mapping[key] && mapping[key][0] !== single[0]) {
+        throw new Error(`Reviewer login "${key}" maps to multiple providers; each login must map to exactly one provider`);
+      }
+      mapping[key] = single;
     }
   }
   const selfLogin = String(env.REVIEWER_LOGIN || '').trim().toLowerCase();
