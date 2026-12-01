@@ -125,13 +125,42 @@ function completedReceiptProvider(comment, headSha, reviewerProviders) {
 export function collectTrustedReviewProviders(
   comments = [],
   headSha = '',
-  { reviewerProviders = {} } = {}
+  {
+    reviewerProviders = {},
+    enabledSubscriptionProviders,
+    codexEnabled,
+    claudeEnabled,
+  } = {}
 ) {
   const trusted = normalizedReviewerProviders(reviewerProviders);
+  let configuredSubscriptions = enabledSubscriptionProviders;
+  if (configuredSubscriptions == null && (codexEnabled !== undefined || claudeEnabled !== undefined)) {
+    configuredSubscriptions = [];
+    if (codexEnabled !== false) configuredSubscriptions.push('codex');
+    if (claudeEnabled !== false) configuredSubscriptions.push('claude');
+  }
+  const enabledSubscriptions = new Set(
+    (configuredSubscriptions == null
+      ? ['codex', 'claude']
+      : typeof configuredSubscriptions === 'string'
+        ? [configuredSubscriptions]
+        : [...configuredSubscriptions])
+      .map(value => String(value || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+
+  const seenLogins = new Set();
   const providers = new Set();
   for (const comment of comments) {
+    const login = String(comment?.user?.login || '').trim().toLowerCase();
+    if (!login || seenLogins.has(login)) continue;
+    const subscription = trustedSubscriptionProvider(comment?.user);
+    if (subscription && !enabledSubscriptions.has(subscription)) continue;
     const provider = completedReceiptProvider(comment, headSha, trusted);
-    if (provider) providers.add(provider);
+    if (!provider) continue;
+    // One reviewer identity contributes at most one provider toward quorum.
+    seenLogins.add(login);
+    providers.add(provider);
   }
   return [...providers].sort();
 }

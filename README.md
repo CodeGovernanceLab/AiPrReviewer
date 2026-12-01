@@ -16,7 +16,8 @@ the fallback. A primary-role deployment runs immediately. A fallback-role deploy
 waits `FALLBACK_GRACE_MINUTES` (default `10`), then runs only when no trusted receipt for
 this exact head exists from another provider. When `requiredProviders=2` (security-sensitive
 paths), a fallback-role deployment runs immediately because both independent receipts are
-required. `secondary` remains accepted as a deprecated alias of `fallback`.
+required. The legacy `secondary` role has no grace window: it runs only when two
+providers are required and one is still missing.
 
 ```toml
 [vars]

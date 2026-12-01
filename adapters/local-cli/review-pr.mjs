@@ -5,6 +5,7 @@
 
 import { readFileSync } from 'node:fs';
 import { createPrivateKey } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import { createAppJwt } from '../../packages/review-core/crypto.mjs';
 import { getInstallationToken, fetchPrContext, fetchRepoFile, postPrComment } from '../../packages/review-core/github.mjs';
 import {
@@ -21,7 +22,9 @@ import {
 } from '../../packages/review-core/provider.mjs';
 import { formatReceiptComment } from '../../packages/review-core/receipt.mjs';
 import {
+  enabledSubscriptionProviders,
   fallbackGraceMinutesFromEnv,
+  flagsFromEnv,
   normalizeApiReviewerRole,
   planApiReviewer,
 } from '../../packages/review-core/route.mjs';
@@ -32,22 +35,60 @@ function normalizePrivateKeyPem(pem) {
   return createPrivateKey(text).export({ type: 'pkcs8', format: 'pem' }).toString();
 }
 
-function parseArgs(argv) {
-  const args = { dryRun: false };
+export function parseArgs(argv) {
+  const args = { dryRun: false, force: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--repo') args.repo = argv[++i];
     else if (a === '--pr') args.pr = Number(argv[++i]);
     else if (a === '--dry-run') args.dryRun = true;
+    else if (a === '--force') args.force = true;
   }
   if (!args.repo || !args.repo.includes('/') || !args.pr) {
-    throw new Error('Usage: review-pr.mjs --repo <owner/name> --pr <number> [--dry-run]');
+    throw new Error('Usage: review-pr.mjs --repo <owner/name> --pr <number> [--dry-run] [--force]');
   }
   return args;
 }
 
+function waitForMinutes(minutes) {
+  return new Promise(resolve => setTimeout(resolve, Math.max(0, minutes) * 60_000));
+}
+
+export async function decideLocalReview({
+  provider,
+  role,
+  existingProviders,
+  requiredProviders,
+  forceProvider = false,
+  graceMinutes,
+  refreshProviders,
+  wait = waitForMinutes,
+}) {
+  const decide = (providers, waitedForFallback) => planApiReviewer({
+    provider,
+    role,
+    existingProviders: providers,
+    requiredProviders,
+    forceProvider,
+    graceMinutes,
+    waitedForFallback,
+  });
+
+  let providers = existingProviders;
+  let decision = decide(providers, false);
+  if (decision.run || decision.waitMinutes <= 0) {
+    return { decision, existingProviders: providers };
+  }
+
+  await wait(decision.waitMinutes);
+  if (refreshProviders) providers = await refreshProviders();
+  decision = decide(providers, true);
+  return { decision, existingProviders: providers };
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+  const enabledSubscriptions = enabledSubscriptionProviders(flagsFromEnv(process.env));
   const [owner, repo] = args.repo.split('/');
   const appId = process.env.LOCAL_REVIEWER_APP_ID;
   const installationId = process.env.LOCAL_REVIEWER_INSTALLATION_ID;
@@ -69,19 +110,26 @@ async function main() {
   const provider = String(process.env.AI_REVIEW_PROVIDER || 'deepseek').trim().toLowerCase();
   const role = normalizeApiReviewerRole(process.env.AI_REVIEW_PROVIDER_ROLE || 'primary');
   const reviewerProviders = reviewerProvidersFromEnv(process.env);
-  const existingProviders = collectTrustedReviewProviders(ctx.comments, headSha, { reviewerProviders });
+  const collectProviders = comments => collectTrustedReviewProviders(comments, headSha, {
+    reviewerProviders,
+    enabledSubscriptionProviders: enabledSubscriptions,
+  });
   const requiredProviders = requiredProviderCountForReview({
     allFiles: reviewPathsFromFiles(ctx.files),
   });
-  // A manual invocation is an explicit request, so the fallback grace window is
-  // treated as already elapsed; it still never duplicates an existing receipt.
-  const decision = planApiReviewer({
+  // A fallback invocation waits the grace window, then re-checks for a primary
+  // receipt. --force skips the wait but still never duplicates an own receipt.
+  const { decision } = await decideLocalReview({
     provider,
     role,
-    existingProviders,
+    existingProviders: collectProviders(ctx.comments),
     requiredProviders,
+    forceProvider: args.force,
     graceMinutes: fallbackGraceMinutesFromEnv(process.env),
-    waitedForFallback: true,
+    refreshProviders: async () => {
+      const refreshed = await fetchPrContext(owner, repo, args.pr, token);
+      return collectProviders(refreshed.comments);
+    },
   });
   if (!decision.run) {
     console.log(`Review quorum already satisfied (${decision.reason}); ${provider} is not required for this PR.`);
@@ -115,7 +163,7 @@ async function main() {
   const result = await executeReviewWithFallback({
     env: process.env,
     messages,
-    repo: args.repo,
+    repo: args.repo.toLowerCase(),
     prNumber: args.pr,
     headSha,
   });
@@ -135,7 +183,10 @@ async function main() {
   console.log(`Posted ${result.provider} receipt for ${args.repo}#${args.pr} at ${headSha.slice(0, 7)}`);
 }
 
-main().catch(err => {
-  console.error(err.message);
-  process.exit(1);
-});
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isMain) {
+  main().catch(err => {
+    console.error(err.message);
+    process.exit(1);
+  });
+}

@@ -6,6 +6,7 @@ import {
   parseSecretListOutput,
   validateDeployPreconditions,
 } from '../adapters/cloudflare-workflow/deploy_guard.mjs';
+import { executeReviewWithFallback } from '../packages/review-core/provider.mjs';
 
 test('deploy preserves dashboard-managed runtime variables', () => {
   assert.deepEqual(
@@ -205,7 +206,7 @@ test('OpenCode primary targets require their own App ID and OpenCode key', () =>
   }
 });
 
-test('OpenCode configs are primary and DeepSeek configs are fallback', () => {
+test('OpenCode configs are primary and DeepSeek configs are fallback', async () => {
   for (const org of ['qsl', 'gdei', 'pigbibi']) {
     const opencode = readFileSync(
       new URL(`../adapters/cloudflare-workflow/wrangler.${org}-opencode.toml`, import.meta.url),
@@ -213,9 +214,27 @@ test('OpenCode configs are primary and DeepSeek configs are fallback', () => {
     );
     assert.match(opencode, /AI_REVIEW_PROVIDER = "opencode"/);
     assert.match(opencode, /AI_REVIEW_PROVIDER_ROLE = "primary"/);
-    assert.match(opencode, /OPENCODE_MODEL = "replace-with-opencode-model"/);
+    const configuredModel = /OPENCODE_MODEL = "([^"]+)"/.exec(opencode)?.[1] || '';
+    assert.match(configuredModel, /^replace-with-/);
     assert.doesNotMatch(opencode, /DEEPSEEK_MODEL|GEMINI_/);
     assert.doesNotMatch(opencode, /ROUTE_STATE_KV/);
+
+    let inferenceCalls = 0;
+    await assert.rejects(
+      () => executeReviewWithFallback({
+        env: {
+          AI_REVIEW_PROVIDER: 'opencode',
+          OPENCODE_API_KEY: 'sk-opencode-synthetic',
+          OPENCODE_MODEL: configuredModel,
+        },
+        messages: { system: 'review', user: 'diff' },
+      }, async () => {
+        inferenceCalls += 1;
+        throw new Error('inference must not run');
+      }),
+      /OPENCODE_MODEL must not be a placeholder/
+    );
+    assert.equal(inferenceCalls, 0);
 
     const deepseek = readFileSync(
       new URL(`../adapters/cloudflare-workflow/wrangler.${org}.toml`, import.meta.url),

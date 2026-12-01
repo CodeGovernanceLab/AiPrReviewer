@@ -21,7 +21,9 @@ import {
   mergeBatchVerdicts,
 } from '../../packages/review-core/provider.mjs';
 import {
+  enabledSubscriptionProviders,
   fallbackGraceMinutesFromEnv,
+  flagsFromEnv,
   normalizeApiReviewerRole,
   planApiReviewer,
 } from '../../packages/review-core/route.mjs';
@@ -40,6 +42,7 @@ async function checkReviewQuorum({
   forceProvider,
   graceMinutes,
   waitedForFallback,
+  enabledSubscriptions,
 }) {
   const jwt = await createAppJwt(env.GITHUB_APP_ID, env.GITHUB_APP_PRIVATE_KEY);
   const token = await getInstallationToken(jwt, installationId);
@@ -48,7 +51,10 @@ async function checkReviewQuorum({
   if (ctx.pr.head.sha !== headSha) return { skip: true, reason: 'stale_head' };
 
   const reviewerProviders = reviewerProvidersFromEnv(env);
-  const existingProviders = collectTrustedReviewProviders(ctx.comments, headSha, { reviewerProviders });
+  const existingProviders = collectTrustedReviewProviders(ctx.comments, headSha, {
+    reviewerProviders,
+    enabledSubscriptionProviders: enabledSubscriptions,
+  });
   const requiredProviders = requiredProviderCountForReview({
     allFiles: reviewPathsFromFiles(ctx.files),
   });
@@ -112,6 +118,7 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
     const provider = String(this.env.AI_REVIEW_PROVIDER || 'deepseek').trim().toLowerCase();
     const providerRole = normalizeApiReviewerRole(this.env.AI_REVIEW_PROVIDER_ROLE || 'primary');
     const graceMinutes = fallbackGraceMinutesFromEnv(this.env);
+    const enabledSubscriptions = enabledSubscriptionProviders(flagsFromEnv(this.env));
     const contextFor = waitedForFallback => ({
       env: this.env,
       owner,
@@ -125,6 +132,7 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
       forceProvider,
       graceMinutes,
       waitedForFallback,
+      enabledSubscriptions,
     });
 
     let reviewContext = await step.do(

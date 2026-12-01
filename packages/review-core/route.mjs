@@ -35,6 +35,13 @@ export function flagsFromEnv(env = {}) {
   };
 }
 
+export function enabledSubscriptionProviders(flags = {}) {
+  const providers = [];
+  if (flags.codexEnabled === true) providers.push('codex');
+  if (flags.claudeEnabled === true) providers.push('claude');
+  return providers;
+}
+
 export function selectAdaptiveRoute({ codexEnabled, claudeEnabled, codexMode, claudeMode } = {}) {
   const codex = codexMode === undefined
     ? flagEnabled(codexEnabled, false)
@@ -56,8 +63,7 @@ export function selectReviewRoute({ codexEnabled, claudeEnabled } = {}) {
 
 export function normalizeApiReviewerRole(role = 'primary') {
   const value = String(role || 'primary').trim().toLowerCase() || 'primary';
-  if (value === 'secondary') return 'fallback';
-  if (value === 'primary' || value === 'fallback') return value;
+  if (value === 'primary' || value === 'fallback' || value === 'secondary') return value;
   throw new Error(`Invalid API reviewer role: ${role}`);
 }
 
@@ -118,6 +124,10 @@ export function planApiReviewer({
       return { run: false, waitMinutes, role: normalizedRole, reason: 'fallback_waiting_for_primary' };
     }
     return { run: true, waitMinutes: 0, role: normalizedRole, reason: 'fallback_after_grace' };
+  }
+
+  if (normalizedRole === 'secondary' && requiredProviders < 2) {
+    return { run: false, waitMinutes: 0, role: normalizedRole, reason: 'secondary_not_required' };
   }
 
   return {

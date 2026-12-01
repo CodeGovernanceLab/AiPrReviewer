@@ -178,6 +178,9 @@ export async function runDeepSeekReview({ apiKey, baseUrl, model, messages }, fe
 function assertOpenCodeModel(model) {
   const modelName = String(model || '').trim();
   if (!modelName) throw new Error('OPENCODE_MODEL is required');
+  if (/^replace-with-/i.test(modelName)) {
+    throw new Error('OPENCODE_MODEL must not be a placeholder (replace-with-*); set a real model');
+  }
   if (/deepseek/i.test(modelName)) {
     throw new Error('OPENCODE_MODEL must not be a DeepSeek model: the primary and fallback providers must be different model families');
   }
@@ -185,7 +188,7 @@ function assertOpenCodeModel(model) {
 }
 
 export async function buildOpenCodeSessionId({ repo, prNumber, headSha }) {
-  const material = `${repo || ''}|${prNumber ?? ''}|${headSha || ''}`;
+  const material = `${String(repo || '').toLowerCase()}|${prNumber ?? ''}|${headSha || ''}`;
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(material));
   const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
   return `ses_${hex.slice(0, 24)}`;
