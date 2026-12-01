@@ -1,0 +1,18 @@
+name = "qsl-opencode-pr-reviewer"
+main = "worker.mjs"
+compatibility_date = "2026-01-01"
+
+[vars]
+AI_REVIEW_PROVIDER = "opencode"
+AI_REVIEW_PROVIDER_ROLE = "primary"
+OPENCODE_MODEL = "replace-with-opencode-model"
+GITHUB_APP_ID = "1234567"
+REVIEWER_LOGIN = "qsl-opencode-reviewer[bot]"
+FALLBACK_GRACE_MINUTES = "10"
+REVIEW_MENTION_HANDLE = "@qsl-opencode-reviewer review"
+TRUSTED_REVIEWERS_JSON = '{"qsl-ai-reviewer[bot]":["deepseek"]}'
+
+[[workflows]]
+name = "qsl-opencode-pr-review-workflow"
+binding = "PR_REVIEW_WORKFLOW"
+class_name = "PrReviewWorkflow"

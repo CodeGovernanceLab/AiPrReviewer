@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, verify as verifySignature } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { verifyWebhookSignature, createAppJwt, getGcpAccessToken } from '../packages/review-core/crypto.mjs';
 import { fetchPrContext, fetchRepoFile } from '../packages/review-core/github.mjs';
 import {
@@ -25,6 +26,8 @@ import {
   requiredProviderCountForReview,
   parseVerdict,
   runDeepSeekReview,
+  runOpenCodeReview,
+  buildOpenCodeSessionId,
   runGeminiReview,
   runAiServiceReview,
   buildReviewMessages,
@@ -33,10 +36,15 @@ import {
 } from '../packages/review-core/provider.mjs';
 import { formatReceiptComment } from '../packages/review-core/receipt.mjs';
 import {
+  DEFAULT_FALLBACK_GRACE_MINUTES,
+  fallbackGraceMinutesFromEnv,
+  flagEnabled,
   flagsFromEnv,
+  normalizeApiReviewerRole,
+  planApiReviewer,
   selectAdaptiveRoute,
   shouldRunApiReviewer,
-  updateCircuitState,
+  shouldWaitForFallback,
 } from '../packages/review-core/route.mjs';
 
 test('verifyWebhookSignature validates real HMAC-SHA256 and rejects tampered payloads', async () => {
@@ -1178,46 +1186,188 @@ test('shouldSkipPrState and planPullRequestWebhook support mention-triggered dra
   assert.equal(codexQuota.allowDraft, false);
 });
 
-test('adaptive circuit breaker routes automatically without manual switches', () => {
-  const now = 1_700_000_000_000;
-  const autoFlags = flagsFromEnv({});
-  assert.equal(autoFlags.codexMode, 'auto');
-  assert.equal(autoFlags.claudeMode, 'auto');
+test('subscription flags are explicit and reject auto mode', () => {
+  assert.equal(flagEnabled(undefined), false);
+  assert.equal(flagEnabled('false'), false);
+  assert.equal(flagEnabled('off'), false);
+  assert.equal(flagEnabled('true'), true);
+  assert.throws(() => flagEnabled('auto'), /auto/);
+  assert.throws(() => flagsFromEnv({ CODEX_REVIEW_ENABLED: 'auto' }), /auto/);
+  assert.throws(() => flagsFromEnv({ CLAUDE_REVIEW_ENABLED: 'AUTO' }), /auto/);
 
-  const initial = selectAdaptiveRoute({ ...autoFlags, circuitState: {}, now });
-  assert.equal(initial.kind, 'subscription');
-  assert.deepEqual(initial.providers, ['codex', 'claude']);
-  assert.deepEqual(initial.autoProbed, ['codex', 'claude']);
+  const defaults = flagsFromEnv({});
+  assert.equal(defaults.codexEnabled, false);
+  assert.equal(defaults.claudeEnabled, false);
+  assert.deepEqual(selectAdaptiveRoute(defaults), { kind: 'none', providers: [] });
 
-  const cooled = updateCircuitState({}, { inactiveProviders: ['codex', 'claude'], now });
-  const fastDeepSeek = selectAdaptiveRoute({ ...autoFlags, circuitState: cooled, now: now + 60_000 });
-  assert.equal(fastDeepSeek.kind, 'deepseek');
-  assert.deepEqual(fastDeepSeek.providers, ['deepseek']);
+  const codexOnly = flagsFromEnv({ CODEX_REVIEW_ENABLED: 'true' });
+  assert.equal(codexOnly.codexEnabled, true);
+  assert.equal(codexOnly.claudeEnabled, false);
+  assert.deepEqual(selectAdaptiveRoute(codexOnly), { kind: 'subscription', providers: ['codex'] });
 
-  const afterCooldown = selectAdaptiveRoute({
-    ...autoFlags,
-    circuitState: cooled,
-    now: now + 7 * 60 * 60 * 1000,
+  const both = flagsFromEnv({ CODEX_REVIEW_ENABLED: '1', CLAUDE_REVIEW_ENABLED: 'yes' });
+  assert.deepEqual(selectAdaptiveRoute(both), { kind: 'subscription', providers: ['codex', 'claude'] });
+});
+
+test('fallback reviewer waits for grace and skips another provider receipt', () => {
+  assert.equal(DEFAULT_FALLBACK_GRACE_MINUTES, 10);
+  assert.equal(fallbackGraceMinutesFromEnv({}), 10);
+  assert.equal(fallbackGraceMinutesFromEnv({ FALLBACK_GRACE_MINUTES: '4' }), 4);
+  assert.throws(() => fallbackGraceMinutesFromEnv({ FALLBACK_GRACE_MINUTES: '-1' }), /Invalid/);
+  assert.equal(normalizeApiReviewerRole('secondary'), 'fallback');
+  assert.equal(normalizeApiReviewerRole(undefined), 'primary');
+  assert.throws(() => planApiReviewer({ provider: 'deepseek', role: 'tertiary' }), /Invalid API reviewer role/);
+
+  const waiting = planApiReviewer({
+    provider: 'deepseek', role: 'fallback', existingProviders: [], requiredProviders: 1,
   });
-  assert.equal(afterCooldown.kind, 'subscription');
+  assert.equal(waiting.run, false);
+  assert.equal(waiting.waitMinutes, 10);
+  assert.equal(waiting.reason, 'fallback_waiting_for_primary');
+  assert.equal(shouldWaitForFallback({
+    provider: 'deepseek', role: 'fallback', existingProviders: [], requiredProviders: 1,
+  }), true);
 
-  const reactivated = updateCircuitState(cooled, { activeProviders: ['claude'], now });
-  const claudeOnly = selectAdaptiveRoute({ ...autoFlags, circuitState: reactivated, now: now + 60_000 });
-  assert.equal(claudeOnly.kind, 'subscription');
-  assert.deepEqual(claudeOnly.providers, ['claude']);
+  const elapsed = planApiReviewer({
+    provider: 'deepseek', role: 'fallback', existingProviders: [], requiredProviders: 1,
+    waitedForFallback: true,
+  });
+  assert.equal(elapsed.run, true);
+  assert.equal(elapsed.reason, 'fallback_after_grace');
+  assert.equal(shouldRunApiReviewer({
+    provider: 'deepseek', role: 'fallback', existingProviders: [], requiredProviders: 1,
+    waitedForFallback: true,
+  }), true);
 
+  const primaryWon = planApiReviewer({
+    provider: 'deepseek', role: 'fallback', existingProviders: ['opencode'], requiredProviders: 1,
+    waitedForFallback: true,
+  });
+  assert.equal(primaryWon.run, false);
+  assert.equal(primaryWon.reason, 'quorum_satisfied');
+
+  const ownReceipt = planApiReviewer({
+    provider: 'deepseek', role: 'fallback', existingProviders: ['deepseek'], requiredProviders: 1,
+    forceProvider: true,
+  });
+  assert.equal(ownReceipt.run, false);
+  assert.equal(ownReceipt.reason, 'own_receipt');
+});
+
+test('two-provider changes run the fallback role immediately', () => {
+  const decision = planApiReviewer({
+    provider: 'deepseek', role: 'fallback', existingProviders: ['opencode'], requiredProviders: 2,
+  });
+  assert.equal(decision.run, true);
+  assert.equal(decision.waitMinutes, 0);
+  assert.equal(decision.reason, 'two_providers_required');
+
+  assert.equal(shouldRunApiReviewer({
+    provider: 'deepseek', role: 'secondary', existingProviders: ['opencode'], requiredProviders: 2,
+  }), true);
+  assert.equal(shouldRunApiReviewer({
+    provider: 'deepseek', role: 'fallback', existingProviders: ['opencode', 'deepseek'], requiredProviders: 2,
+  }), false);
+});
+
+test('opencode requires a model, rejects DeepSeek names, and sends stable session headers', async () => {
+  const messages = buildReviewMessages({
+    pr: { number: 42, title: 'feat: provider', body: '' },
+    diffText: '+x',
+    truncated: false,
+    agentsMd: '',
+  });
+  const okResponse = {
+    ok: true,
+    json: async () => ({ choices: [{ message: { content: '{"summary":"OpenCode OK","unresolved_findings":false,"findings":[]}' } }] }),
+  };
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    calls.push({ url, options });
+    return okResponse;
+  };
+  const env = {
+    AI_REVIEW_PROVIDER: 'opencode',
+    OPENCODE_API_KEY: 'sk-opencode-synthetic',
+    OPENCODE_MODEL: 'opencode/gpt-5-codex',
+  };
   const head = 'a'.repeat(40);
-  const comments = [
-    { user: { login: 'claude[bot]' }, updated_at: '2026-11-27T01:00:00Z', body: `<!-- ai-review-receipt:v1 {"review":{"commit_sha":"${head}","status":"completed"}} --> rate limit` },
-    { user: { login: 'chatgpt-codex-connector[bot]' }, body: 'Usage limit reached. Try again later.' },
-    { user: { login: 'fake-claude-user' }, body: 'Usage limit reached. Try again later.' },
-  ];
-  assert.deepEqual(detectActiveSubscriptionProviders(comments, head), ['claude']);
-  assert.deepEqual(
-    detectActiveSubscriptionProviders(comments, head, { minTimestampByProvider: { claude: Date.parse('2026-11-27T02:00:00Z') } }),
-    []
+  const result = await executeReviewWithFallback({
+    env,
+    messages,
+    repo: 'Org/Repo',
+    prNumber: 42,
+    headSha: head,
+  }, fetchImpl);
+
+  assert.equal(result.provider, 'opencode');
+  assert.equal(result.model, 'opencode/gpt-5-codex');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://opencode.ai/inference/go/openai/v1/chat/completions');
+  assert.equal(calls[0].options.headers['User-Agent'], 'pr-reviewer/1.0');
+  const expectedSession = `ses_${(await import('node:crypto')).createHash('sha256')
+    .update(`Org/Repo|42|${head}`).digest('hex').slice(0, 24)}`;
+  assert.equal(calls[0].options.headers['x-opencode-session'], expectedSession);
+  assert.match(calls[0].options.headers['x-opencode-session'], /^ses_[0-9a-f]{24}$/);
+  assert.equal(JSON.parse(calls[0].options.body).model, 'opencode/gpt-5-codex');
+
+  const repeated = await runOpenCodeReview({
+    apiKey: 'sk-opencode-synthetic',
+    model: 'opencode/gpt-5-codex',
+    messages,
+    repo: 'Org/Repo',
+    prNumber: 42,
+    headSha: head,
+  }, fetchImpl);
+  assert.equal(repeated.summary, 'OpenCode OK');
+  assert.equal(calls[1].options.headers['x-opencode-session'], expectedSession);
+
+  const otherHead = await buildOpenCodeSessionId({ repo: 'Org/Repo', prNumber: 42, headSha: 'b'.repeat(40) });
+  assert.notEqual(otherHead, expectedSession);
+
+  await assert.rejects(
+    () => executeReviewWithFallback({
+      env: { ...env, OPENCODE_MODEL: '' },
+      messages,
+    }, fetchImpl),
+    /OPENCODE_MODEL is required/
   );
-  assert.deepEqual(detectQuotaProviders(comments), ['codex']);
+  await assert.rejects(
+    () => executeReviewWithFallback({
+      env: { ...env, OPENCODE_MODEL: 'DeepSeek-V4-Flash' },
+      messages,
+    }, fetchImpl),
+    /must not be a DeepSeek model/
+  );
+  await assert.rejects(
+    () => executeReviewWithFallback({
+      env: { ...env, OPENCODE_API_KEY: '' },
+      messages,
+    }, fetchImpl),
+    /No OpenCode review credentials configured/
+  );
+
+  calls.length = 0;
+  await executeReviewWithFallback({
+    env: { ...env, OPENCODE_BASE_URL: 'https://opencode.example.test/v1/chat/completions' },
+    messages,
+    repo: 'Org/Repo',
+    prNumber: 42,
+    headSha: head,
+  }, fetchImpl);
+  assert.equal(calls[0].url, 'https://opencode.example.test/v1/chat/completions');
+});
+
+test('worker no longer reads or writes route-state KV', () => {
+  const source = readFileSync(
+    new URL('../adapters/cloudflare-workflow/worker.mjs', import.meta.url),
+    'utf8'
+  );
+  assert.doesNotMatch(source, /ROUTE_STATE_KV/);
+  assert.doesNotMatch(source, /updateCircuitState|selectAdaptiveRoute/);
+  assert.doesNotMatch(source, /INACTIVE_COOLDOWN|QUOTA_COOLDOWN|CODEX_PROBE_MINUTES/);
+  assert.doesNotMatch(source, /detectQuotaProviders|detectActiveSubscriptionProviders/);
+  assert.match(source, /planApiReviewer/);
 });
 
 test('trusted receipts are bound to bot identity, provider, completion and exact head', () => {

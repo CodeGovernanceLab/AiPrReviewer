@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   buildDeployArgs,
   parseSecretListOutput,
@@ -170,3 +171,59 @@ test('Gemini secondary targets require an independent App ID and both Gemini sec
 });
 
 
+test('OpenCode primary targets require their own App ID and OpenCode key', () => {
+  const baseSecrets = ['GITHUB_WEBHOOK_SECRET', 'GITHUB_APP_PRIVATE_KEY'];
+  const targets = [
+    ['qsl-opencode', 'QSL_OPENCODE_GITHUB_APP_ID', 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_QSL_OPENCODE', 'qsl-opencode-pr-reviewer', 'wrangler.qsl-opencode.toml'],
+    ['gdei-opencode', 'GDEI_OPENCODE_GITHUB_APP_ID', 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_GDEI_OPENCODE', 'gdei-opencode-pr-reviewer', 'wrangler.gdei-opencode.toml'],
+    ['pigbibi-opencode', 'PIGBIBI_OPENCODE_GITHUB_APP_ID', 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_PIGBIBI_OPENCODE', 'pigbibi-opencode-pr-reviewer', 'wrangler.pigbibi-opencode.toml'],
+  ];
+
+  for (const [target, appIdEnv, accountEnv, worker, config] of targets) {
+    const env = {
+      CLOUDFLARE_ACCOUNT_ID: '00000000000000000000000000000001',
+      [accountEnv]: '00000000000000000000000000000001',
+      [appIdEnv]: '7654321',
+    };
+    const spec = validateDeployPreconditions({
+      target,
+      env,
+      secretNames: [...baseSecrets, 'OPENCODE_API_KEY'],
+    });
+    assert.equal(spec.worker, worker);
+    assert.equal(spec.config, config);
+    assert.equal(spec.githubAppId, '7654321');
+
+    assert.throws(
+      () => validateDeployPreconditions({ target, env: { ...env, [appIdEnv]: '' }, secretNames: [...baseSecrets, 'OPENCODE_API_KEY'] }),
+      new RegExp(`missing required variables \\[${appIdEnv}\\]`)
+    );
+    assert.throws(
+      () => validateDeployPreconditions({ target, env, secretNames: [...baseSecrets, 'DEEPSEEK_API_KEY'] }),
+      /missing required provider secrets \[OPENCODE_API_KEY\]/
+    );
+  }
+});
+
+test('OpenCode configs are primary and DeepSeek configs are fallback', () => {
+  for (const org of ['qsl', 'gdei', 'pigbibi']) {
+    const opencode = readFileSync(
+      new URL(`../adapters/cloudflare-workflow/wrangler.${org}-opencode.toml`, import.meta.url),
+      'utf8'
+    );
+    assert.match(opencode, /AI_REVIEW_PROVIDER = "opencode"/);
+    assert.match(opencode, /AI_REVIEW_PROVIDER_ROLE = "primary"/);
+    assert.match(opencode, /OPENCODE_MODEL = "replace-with-opencode-model"/);
+    assert.doesNotMatch(opencode, /DEEPSEEK_MODEL|GEMINI_/);
+    assert.doesNotMatch(opencode, /ROUTE_STATE_KV/);
+
+    const deepseek = readFileSync(
+      new URL(`../adapters/cloudflare-workflow/wrangler.${org}.toml`, import.meta.url),
+      'utf8'
+    );
+    assert.match(deepseek, /AI_REVIEW_PROVIDER = "deepseek"/);
+    assert.match(deepseek, /AI_REVIEW_PROVIDER_ROLE = "fallback"/);
+    assert.match(deepseek, /FALLBACK_GRACE_MINUTES = "10"/);
+    assert.match(deepseek, new RegExp(`${org}-opencode-reviewer\\[bot\\]`));
+  }
+});

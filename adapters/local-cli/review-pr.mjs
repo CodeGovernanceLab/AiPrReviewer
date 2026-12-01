@@ -20,7 +20,11 @@ import {
   executeReviewWithFallback,
 } from '../../packages/review-core/provider.mjs';
 import { formatReceiptComment } from '../../packages/review-core/receipt.mjs';
-import { shouldRunApiReviewer } from '../../packages/review-core/route.mjs';
+import {
+  fallbackGraceMinutesFromEnv,
+  normalizeApiReviewerRole,
+  planApiReviewer,
+} from '../../packages/review-core/route.mjs';
 
 function normalizePrivateKeyPem(pem) {
   const text = String(pem || '');
@@ -63,14 +67,24 @@ async function main() {
   const headSha = ctx.pr.head.sha;
 
   const provider = String(process.env.AI_REVIEW_PROVIDER || 'deepseek').trim().toLowerCase();
-  const role = String(process.env.AI_REVIEW_PROVIDER_ROLE || 'primary').trim().toLowerCase();
+  const role = normalizeApiReviewerRole(process.env.AI_REVIEW_PROVIDER_ROLE || 'primary');
   const reviewerProviders = reviewerProvidersFromEnv(process.env);
   const existingProviders = collectTrustedReviewProviders(ctx.comments, headSha, { reviewerProviders });
   const requiredProviders = requiredProviderCountForReview({
     allFiles: reviewPathsFromFiles(ctx.files),
   });
-  if (!shouldRunApiReviewer({ provider, role, existingProviders, requiredProviders })) {
-    console.log(`Review quorum already satisfied or ${provider} is not required for this PR.`);
+  // A manual invocation is an explicit request, so the fallback grace window is
+  // treated as already elapsed; it still never duplicates an existing receipt.
+  const decision = planApiReviewer({
+    provider,
+    role,
+    existingProviders,
+    requiredProviders,
+    graceMinutes: fallbackGraceMinutesFromEnv(process.env),
+    waitedForFallback: true,
+  });
+  if (!decision.run) {
+    console.log(`Review quorum already satisfied (${decision.reason}); ${provider} is not required for this PR.`);
     return;
   }
 
@@ -98,7 +112,13 @@ async function main() {
     allFiles: includedFiles,
   });
 
-  const result = await executeReviewWithFallback({ env: process.env, messages });
+  const result = await executeReviewWithFallback({
+    env: process.env,
+    messages,
+    repo: args.repo,
+    prNumber: args.pr,
+    headSha,
+  });
 
   const body = formatReceiptComment({
     headSha,

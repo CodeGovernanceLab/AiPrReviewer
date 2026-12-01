@@ -1,112 +1,137 @@
-// Subscription reviewers are Codex and Claude. Each flag may be true, false,
-// or auto (default when unset). In auto mode, a per-owner circuit breaker
-// probes for a subscription response and caches inactive/quota cooldowns in KV
-// so unsubscribed orgs route straight to DeepSeek with zero manual switches.
+// Explicit reviewer routing. Subscription reviewers (Codex and Claude) are
+// opt-in only: unset or false keeps them off, and the old "auto" probe mode is
+// rejected. API reviewers are a deterministic primary/fallback chain.
 
 const ON = new Set(['1', 'true', 'yes', 'on']);
 const OFF = new Set(['0', 'false', 'no', 'off']);
-const AUTO = new Set(['auto']);
 
-export const INACTIVE_COOLDOWN_MS = 6 * 60 * 60 * 1000;
-export const QUOTA_COOLDOWN_MS = 2 * 60 * 60 * 1000;
+export const DEFAULT_FALLBACK_GRACE_MINUTES = 10;
 
-export function flagMode(value, fallback = 'auto') {
+export function flagEnabled(value, fallback = false) {
   if (value == null) return fallback;
   const text = String(value).trim().toLowerCase();
   if (!text) return fallback;
   if (ON.has(text)) return true;
   if (OFF.has(text)) return false;
-  if (AUTO.has(text)) return 'auto';
+  if (text === 'auto') {
+    throw new Error('Invalid review subscription flag "auto": set the flag explicitly to true or false');
+  }
   throw new Error(`Invalid review subscription flag: ${value}`);
 }
 
-export function flagEnabled(value, fallback) {
-  const mode = flagMode(value, fallback);
-  return mode === 'auto' ? true : mode;
+// Kept for callers that still speak in flag modes; modes are now plain booleans.
+export function flagMode(value, fallback = false) {
+  return flagEnabled(value, fallback);
 }
 
-export function flagsFromEnv(env) {
+export function flagsFromEnv(env = {}) {
+  const codexEnabled = flagEnabled(env.CODEX_REVIEW_ENABLED, false);
+  const claudeEnabled = flagEnabled(env.CLAUDE_REVIEW_ENABLED, false);
   return {
-    codexMode: flagMode(env.CODEX_REVIEW_ENABLED, 'auto'),
-    claudeMode: flagMode(env.CLAUDE_REVIEW_ENABLED, 'auto'),
-    codexEnabled: flagEnabled(env.CODEX_REVIEW_ENABLED, true),
-    claudeEnabled: flagEnabled(env.CLAUDE_REVIEW_ENABLED, false),
+    codexMode: codexEnabled,
+    claudeMode: claudeEnabled,
+    codexEnabled,
+    claudeEnabled,
   };
 }
 
-function isProviderInCooldown(entry, now) {
-  return Boolean(entry && typeof entry.cooldownUntil === 'number' && now < entry.cooldownUntil);
-}
-
-export function selectAdaptiveRoute({
-  codexMode = 'auto',
-  claudeMode = 'auto',
-  circuitState = {},
-  quotaProviders = [],
-  now = Date.now(),
-} = {}) {
-  const blocked = new Set(quotaProviders);
+export function selectAdaptiveRoute({ codexEnabled, claudeEnabled, codexMode, claudeMode } = {}) {
+  const codex = codexMode === undefined
+    ? flagEnabled(codexEnabled, false)
+    : flagEnabled(codexMode, false);
+  const claude = claudeMode === undefined
+    ? flagEnabled(claudeEnabled, false)
+    : flagEnabled(claudeMode, false);
   const providers = [];
-  const autoProbed = [];
-
-  for (const [name, mode] of [['codex', codexMode], ['claude', claudeMode]]) {
-    if (mode === false || blocked.has(name)) continue;
-    if (mode === 'auto') {
-      if (isProviderInCooldown(circuitState?.[name], now)) continue;
-      autoProbed.push(name);
-    }
-    providers.push(name);
-  }
-
-  if (!providers.length) {
-    return { kind: 'deepseek', providers: ['deepseek'], autoProbed: [] };
-  }
-  return { kind: 'subscription', providers, autoProbed };
+  if (codex) providers.push('codex');
+  if (claude) providers.push('claude');
+  return providers.length
+    ? { kind: 'subscription', providers }
+    : { kind: 'none', providers: [] };
 }
 
-export function selectReviewRoute({ codexEnabled, claudeEnabled, quotaProviders = [] }) {
-  return selectAdaptiveRoute({
-    codexMode: codexEnabled === false ? false : true,
-    claudeMode: claudeEnabled === false ? false : true,
-    quotaProviders,
-  });
+export function selectReviewRoute({ codexEnabled, claudeEnabled } = {}) {
+  return selectAdaptiveRoute({ codexEnabled, claudeEnabled });
 }
 
-export function shouldRunApiReviewer({
+export function normalizeApiReviewerRole(role = 'primary') {
+  const value = String(role || 'primary').trim().toLowerCase() || 'primary';
+  if (value === 'secondary') return 'fallback';
+  if (value === 'primary' || value === 'fallback') return value;
+  throw new Error(`Invalid API reviewer role: ${role}`);
+}
+
+export function parseGraceMinutes(value, fallback = DEFAULT_FALLBACK_GRACE_MINUTES) {
+  if (value == null || String(value).trim() === '') return fallback;
+  const minutes = Number(value);
+  if (!Number.isFinite(minutes) || minutes < 0) {
+    throw new Error(`Invalid fallback grace minutes: ${value}`);
+  }
+  return minutes;
+}
+
+export function fallbackGraceMinutesFromEnv(env = {}, fallback = DEFAULT_FALLBACK_GRACE_MINUTES) {
+  return parseGraceMinutes(env.FALLBACK_GRACE_MINUTES, fallback);
+}
+
+function normalizeProviders(existingProviders) {
+  return new Set(
+    (Array.isArray(existingProviders) ? existingProviders : [])
+      .map(value => String(value || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+}
+
+export function planApiReviewer({
   provider,
   existingProviders = [],
   requiredProviders = 1,
   role = 'primary',
   forceProvider = false,
+  graceMinutes = DEFAULT_FALLBACK_GRACE_MINUTES,
+  waitedForFallback = false,
 } = {}) {
   const current = String(provider || '').trim().toLowerCase();
   if (!current) throw new Error('Missing API review provider');
-  const existing = new Set(existingProviders.map(value => String(value || '').trim().toLowerCase()));
-  if (existing.has(current)) return false;
-  if (forceProvider) return true;
+  const normalizedRole = normalizeApiReviewerRole(role);
   if (!Number.isSafeInteger(requiredProviders) || requiredProviders < 1) {
     throw new Error('Invalid required provider count');
   }
-  if (existing.size >= requiredProviders) return false;
-  if (role === 'secondary' && requiredProviders < 2) return false;
-  if (!['primary', 'secondary'].includes(role)) throw new Error(`Invalid API reviewer role: ${role}`);
-  return true;
+
+  const existing = normalizeProviders(existingProviders);
+  if (existing.has(current)) {
+    return { run: false, waitMinutes: 0, role: normalizedRole, reason: 'own_receipt' };
+  }
+  if (forceProvider) {
+    return { run: true, waitMinutes: 0, role: normalizedRole, reason: 'forced' };
+  }
+  if (existing.size >= requiredProviders) {
+    return { run: false, waitMinutes: 0, role: normalizedRole, reason: 'quorum_satisfied' };
+  }
+
+  if (normalizedRole === 'fallback' && requiredProviders < 2) {
+    if (waitedForFallback) {
+      return { run: true, waitMinutes: 0, role: normalizedRole, reason: 'fallback_after_grace' };
+    }
+    const waitMinutes = parseGraceMinutes(graceMinutes);
+    if (waitMinutes > 0) {
+      return { run: false, waitMinutes, role: normalizedRole, reason: 'fallback_waiting_for_primary' };
+    }
+    return { run: true, waitMinutes: 0, role: normalizedRole, reason: 'fallback_after_grace' };
+  }
+
+  return {
+    run: true,
+    waitMinutes: 0,
+    role: normalizedRole,
+    reason: requiredProviders >= 2 ? 'two_providers_required' : 'primary',
+  };
 }
 
-export function updateCircuitState(
-  prevState = {},
-  { activeProviders = [], quotaProviders = [], inactiveProviders = [], now = Date.now() } = {}
-) {
-  const next = { ...(prevState && typeof prevState === 'object' ? prevState : {}) };
-  for (const p of inactiveProviders) {
-    next[p] = { status: 'inactive', updatedAt: now, cooldownUntil: now + INACTIVE_COOLDOWN_MS };
-  }
-  for (const p of activeProviders) {
-    next[p] = { status: 'active', updatedAt: now, cooldownUntil: 0 };
-  }
-  for (const p of quotaProviders) {
-    next[p] = { status: 'quota_exhausted', updatedAt: now, cooldownUntil: now + QUOTA_COOLDOWN_MS };
-  }
-  return next;
+export function shouldWaitForFallback(options = {}) {
+  return planApiReviewer(options).waitMinutes > 0;
 }
 
+export function shouldRunApiReviewer(options = {}) {
+  return planApiReviewer(options).run;
+}
