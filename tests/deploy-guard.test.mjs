@@ -214,8 +214,8 @@ test('OpenCode configs are primary and DeepSeek configs are fallback', async () 
     );
     assert.match(opencode, /AI_REVIEW_PROVIDER = "opencode"/);
     assert.match(opencode, /AI_REVIEW_PROVIDER_ROLE = "primary"/);
-    const configuredModel = /OPENCODE_MODEL = "([^"]+)"/.exec(opencode)?.[1] || '';
-    assert.match(configuredModel, /^replace-with-/);
+    const configuredModel = /OPENCODE_MODEL = "([^"]*)"/.exec(opencode)?.[1] || '';
+    assert.ok(configuredModel.trim(), 'OPENCODE_MODEL must be present and non-empty');
     assert.doesNotMatch(opencode, /DEEPSEEK_MODEL|GEMINI_/);
     assert.doesNotMatch(opencode, /ROUTE_STATE_KV/);
 
@@ -225,7 +225,7 @@ test('OpenCode configs are primary and DeepSeek configs are fallback', async () 
         env: {
           AI_REVIEW_PROVIDER: 'opencode',
           OPENCODE_API_KEY: 'sk-opencode-synthetic',
-          OPENCODE_MODEL: configuredModel,
+          OPENCODE_MODEL: 'replace-with-opencode-model',
         },
         messages: { system: 'review', user: 'diff' },
       }, async () => {

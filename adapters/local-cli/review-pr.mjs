@@ -3,9 +3,9 @@
 // Posts a DeepSeek receipt with the private GitHub App. Codex and Claude are
 // the subscription reviewers; this command does nothing while either flag is on.
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { createPrivateKey } from 'node:crypto';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { createAppJwt } from '../../packages/review-core/crypto.mjs';
 import { getInstallationToken, fetchPrContext, fetchRepoFile, postPrComment } from '../../packages/review-core/github.mjs';
 import {
@@ -62,6 +62,7 @@ export async function decideLocalReview({
   forceProvider = false,
   graceMinutes,
   refreshProviders,
+  headSha = '',
   wait = waitForMinutes,
 }) {
   const decide = (providers, waitedForFallback) => planApiReviewer({
@@ -81,9 +82,47 @@ export async function decideLocalReview({
   }
 
   await wait(decision.waitMinutes);
-  if (refreshProviders) providers = await refreshProviders();
+  if (refreshProviders) {
+    const refreshed = await refreshProviders();
+    if (refreshed && !Array.isArray(refreshed)) {
+      const refreshedHeadSha = String(refreshed.headSha || '');
+      if (headSha && refreshedHeadSha && refreshedHeadSha !== headSha) {
+        return {
+          decision: { run: false, waitMinutes: 0, role, reason: 'head_superseded' },
+          existingProviders: providers,
+          headSha: refreshedHeadSha,
+          superseded: true,
+        };
+      }
+      providers = Array.isArray(refreshed.providers) ? refreshed.providers : providers;
+    } else if (Array.isArray(refreshed)) {
+      providers = refreshed;
+    }
+  }
   decision = decide(providers, true);
   return { decision, existingProviders: providers };
+}
+
+export async function refreshPrAfterWait({
+  createJwt,
+  getInstallationToken: fetchInstallationToken,
+  fetchPrContext: fetchContext,
+  installationId,
+  owner,
+  repo,
+  prNumber,
+  expectedHeadSha = '',
+}) {
+  const jwt = await createJwt();
+  const token = await fetchInstallationToken(jwt, installationId);
+  const ctx = await fetchContext(owner, repo, prNumber, token);
+  const headSha = String(ctx?.pr?.head?.sha || '');
+  return {
+    token,
+    ctx,
+    headSha,
+    superseded: Boolean(expectedHeadSha && headSha && headSha !== expectedHeadSha),
+  };
 }
 
 async function main() {
@@ -103,7 +142,7 @@ async function main() {
 
   const keyPem = normalizePrivateKeyPem(rawPem);
   const jwt = await createAppJwt(appId, keyPem);
-  const token = await getInstallationToken(jwt, installationId);
+  let token = await getInstallationToken(jwt, installationId);
   const ctx = await fetchPrContext(owner, repo, args.pr, token);
   const headSha = ctx.pr.head.sha;
 
@@ -119,18 +158,39 @@ async function main() {
   });
   // A fallback invocation waits the grace window, then re-checks for a primary
   // receipt. --force skips the wait but still never duplicates an own receipt.
-  const { decision } = await decideLocalReview({
+  const { decision, superseded, headSha: refreshedHeadSha } = await decideLocalReview({
     provider,
     role,
     existingProviders: collectProviders(ctx.comments),
     requiredProviders,
     forceProvider: args.force,
     graceMinutes: fallbackGraceMinutesFromEnv(process.env),
+    headSha,
     refreshProviders: async () => {
-      const refreshed = await fetchPrContext(owner, repo, args.pr, token);
-      return collectProviders(refreshed.comments);
+      // Installation tokens are short-lived; the grace wait can outlive one.
+      const refreshed = await refreshPrAfterWait({
+        createJwt: () => createAppJwt(appId, keyPem),
+        getInstallationToken,
+        fetchPrContext,
+        installationId,
+        owner,
+        repo,
+        prNumber: args.pr,
+        expectedHeadSha: headSha,
+      });
+      token = refreshed.token;
+      return {
+        providers: collectProviders(refreshed.ctx.comments),
+        headSha: refreshed.headSha,
+      };
     },
   });
+  if (superseded) {
+    console.log(
+      `PR head moved from ${headSha.slice(0, 7)} to ${refreshedHeadSha.slice(0, 7)} while waiting; skipping review.`
+    );
+    return;
+  }
   if (!decision.run) {
     console.log(`Review quorum already satisfied (${decision.reason}); ${provider} is not required for this PR.`);
     return;
@@ -183,7 +243,14 @@ async function main() {
   console.log(`Posted ${result.provider} receipt for ${args.repo}#${args.pr} at ${headSha.slice(0, 7)}`);
 }
 
-const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+const isMain = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+})();
 if (isMain) {
   main().catch(err => {
     console.error(err.message);

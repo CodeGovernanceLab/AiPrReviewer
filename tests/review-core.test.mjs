@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, verify as verifySignature } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { verifyWebhookSignature, createAppJwt, getGcpAccessToken } from '../packages/review-core/crypto.mjs';
 import { fetchPrContext, fetchRepoFile } from '../packages/review-core/github.mjs';
 import {
@@ -47,7 +51,7 @@ import {
   shouldWaitForFallback,
   enabledSubscriptionProviders,
 } from '../packages/review-core/route.mjs';
-import { parseArgs as parseLocalArgs, decideLocalReview } from '../adapters/local-cli/review-pr.mjs';
+import { parseArgs as parseLocalArgs, decideLocalReview, refreshPrAfterWait } from '../adapters/local-cli/review-pr.mjs';
 
 test('verifyWebhookSignature validates real HMAC-SHA256 and rejects tampered payloads', async () => {
   const secret = 'synthetic-webhook-secret';
@@ -1256,6 +1260,53 @@ test('subscription flags gate trusted receipt providers in both adapters', () =>
   assert.match(localSource, /flagsFromEnv\(process\.env\)/);
 });
 
+test('custom reviewer mappings cannot bypass disabled subscription providers', () => {
+  const head = '6'.repeat(40);
+  const receipt = (provider, login) => ({
+    user: { login },
+    body: `<!-- ai-review-receipt:v1 ${JSON.stringify({ review: {
+      provider, commit_sha: head, status: 'completed',
+    } })} -->`,
+  });
+  const reviewerProviders = {
+    'custom-claude[bot]': ['claude'],
+    'custom-codex[bot]': ['codex'],
+  };
+  const comments = [
+    receipt('claude', 'custom-claude[bot]'),
+    receipt('codex', 'custom-codex[bot]'),
+  ];
+  assert.deepEqual(collectTrustedReviewProviders(comments, head, {
+    reviewerProviders,
+    enabledSubscriptionProviders: [],
+  }), []);
+  assert.deepEqual(collectTrustedReviewProviders(comments, head, {
+    reviewerProviders,
+    enabledSubscriptionProviders: ['claude'],
+  }), ['claude']);
+});
+
+test('partial subscription flags leave omitted providers disabled', () => {
+  const head = '5'.repeat(40);
+  const receipt = (provider, login) => ({
+    user: { login },
+    body: `<!-- ai-review-receipt:v1 ${JSON.stringify({ review: {
+      provider, commit_sha: head, status: 'completed',
+    } })} -->`,
+  });
+  const comments = [
+    receipt('claude', 'claude[bot]'),
+    receipt('codex', 'chatgpt-codex-connector[bot]'),
+  ];
+  assert.deepEqual(collectTrustedReviewProviders(comments, head, {
+    claudeEnabled: true,
+  }), ['claude']);
+  assert.deepEqual(collectTrustedReviewProviders(comments, head, {
+    codexEnabled: true,
+  }), ['codex']);
+  assert.deepEqual(collectTrustedReviewProviders(comments, head), ['claude', 'codex']);
+});
+
 test('fallback reviewer waits for grace and skips another provider receipt', () => {
   assert.equal(DEFAULT_FALLBACK_GRACE_MINUTES, 10);
   assert.equal(fallbackGraceMinutesFromEnv({}), 10);
@@ -1383,6 +1434,84 @@ test('local CLI fallback waits and rechecks for a primary receipt unless forced'
   });
   assert.equal(forcedOwnReceipt.decision.run, false);
   assert.equal(forcedOwnReceipt.decision.reason, 'own_receipt');
+});
+
+test('local CLI stops when the PR head moves during the grace wait', async () => {
+  const originalHead = '1'.repeat(40);
+  const movedHead = '2'.repeat(40);
+  const result = await decideLocalReview({
+    provider: 'deepseek',
+    role: 'fallback',
+    existingProviders: [],
+    requiredProviders: 1,
+    graceMinutes: 10,
+    headSha: originalHead,
+    refreshProviders: async () => ({ providers: [], headSha: movedHead }),
+    wait: async () => {},
+  });
+  assert.equal(result.superseded, true);
+  assert.equal(result.headSha, movedHead);
+  assert.equal(result.decision.run, false);
+  assert.equal(result.decision.reason, 'head_superseded');
+});
+
+test('local CLI refreshes the installation token before re-reading PR data', async () => {
+  const events = [];
+  const head = '3'.repeat(40);
+  const refreshed = await refreshPrAfterWait({
+    createJwt: async () => {
+      events.push('jwt');
+      return 'fresh-jwt';
+    },
+    getInstallationToken: async (jwt, installationId) => {
+      events.push(`token:${jwt}:${installationId}`);
+      return 'fresh-token';
+    },
+    fetchPrContext: async (owner, repo, prNumber, token) => {
+      events.push(`fetch:${owner}/${repo}#${prNumber}:${token}`);
+      return { pr: { head: { sha: head } }, comments: [] };
+    },
+    installationId: '1234567',
+    owner: 'Org',
+    repo: 'Repo',
+    prNumber: 7,
+    expectedHeadSha: head,
+  });
+  assert.deepEqual(events, [
+    'jwt',
+    'token:fresh-jwt:1234567',
+    'fetch:Org/Repo#7:fresh-token',
+  ]);
+  assert.equal(refreshed.token, 'fresh-token');
+  assert.equal(refreshed.headSha, head);
+  assert.equal(refreshed.superseded, false);
+});
+
+test('symlinked local CLI entrypoint still executes main', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ai-pr-reviewer-cli-'));
+  try {
+    const realEntry = fileURLToPath(new URL('../adapters/local-cli/review-pr.mjs', import.meta.url));
+    const symlinkEntry = join(dir, 'review-pr.mjs');
+    symlinkSync(realEntry, symlinkEntry);
+    const result = spawnSync(
+      process.execPath,
+      [symlinkEntry, '--repo', 'Org/Repo', '--pr', '7'],
+      {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          LOCAL_REVIEWER_APP_ID: '',
+          LOCAL_REVIEWER_INSTALLATION_ID: '',
+          LOCAL_REVIEWER_PRIVATE_KEY: '',
+          LOCAL_REVIEWER_PRIVATE_KEY_PATH: '',
+        },
+      }
+    );
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Set LOCAL_REVIEWER_APP_ID/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('secondary role runs only when a second provider is still missing', () => {
@@ -1614,13 +1743,12 @@ test('one reviewer identity contributes at most one provider toward quorum', () 
     } })} -->`,
   });
   const sharedLogin = 'shared-reviewer[bot]';
-  const sharedMapping = { [sharedLogin]: ['deepseek', 'opencode'] };
+  const sharedMapping = { [sharedLogin]: ['deepseek'] };
   const singleIdentity = collectTrustedReviewProviders([
     receipt(sharedLogin, 'deepseek'),
     receipt(sharedLogin, 'opencode'),
   ], head, { reviewerProviders: sharedMapping });
-  assert.equal(singleIdentity.length, 1);
-  assert.ok(['deepseek', 'opencode'].includes(singleIdentity[0]));
+  assert.deepEqual(singleIdentity, ['deepseek']);
   assert.equal(shouldRunApiReviewer({
     provider: 'gemini', existingProviders: singleIdentity, requiredProviders: 2,
   }), true);
@@ -1638,6 +1766,29 @@ test('one reviewer identity contributes at most one provider toward quorum', () 
   assert.equal(shouldRunApiReviewer({
     provider: 'gemini', existingProviders: distinctIdentities, requiredProviders: 2,
   }), false);
+});
+
+test('reviewer mappings reject a login bound to more than one provider', () => {
+  assert.throws(
+    () => reviewerProvidersFromEnv({
+      TRUSTED_REVIEWERS_JSON: '{"multi-reviewer[bot]":["deepseek","opencode"]}',
+    }),
+    /maps to multiple providers/
+  );
+  assert.throws(
+    () => collectTrustedReviewProviders([], '', {
+      reviewerProviders: { 'multi-reviewer[bot]': ['deepseek', 'opencode'] },
+    }),
+    /maps to multiple providers/
+  );
+  assert.throws(
+    () => reviewerProvidersFromEnv({
+      AI_REVIEW_PROVIDER: 'gemini',
+      REVIEWER_LOGIN: 'multi-reviewer[bot]',
+      TRUSTED_REVIEWERS_JSON: '{"multi-reviewer[bot]":["deepseek"]}',
+    }),
+    /maps to multiple providers/
+  );
 });
 
 test('trusted reviewer configuration is explicit, normalized and fail-closed', () => {
