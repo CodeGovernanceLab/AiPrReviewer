@@ -3,8 +3,9 @@
 // limited by Workers Free 30s waitUntil wall-clock timeout.
 
 import { WorkflowEntrypoint } from 'cloudflare:workers';
+import { NonRetryableError } from 'cloudflare:workflows';
 import { verifyWebhookSignature, createAppJwt } from '../../packages/review-core/crypto.mjs';
-import { getInstallationToken, fetchPrContext, fetchRepoFile, postPrComment } from '../../packages/review-core/github.mjs';
+import { getInstallationToken, fetchPrHead, fetchPrContext, fetchRepoFile, postPrComment } from '../../packages/review-core/github.mjs';
 import {
   collectTrustedReviewProviders,
   reviewerProvidersFromEnv,
@@ -18,6 +19,7 @@ import {
   reviewPathsFromFiles,
   requiredProviderCountForReview,
   executeReviewWithFallback,
+  isNonRetryableProviderError,
   mergeBatchVerdicts,
 } from '../../packages/review-core/provider.mjs';
 import {
@@ -165,13 +167,20 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
           totalBatches,
           allFiles: reviewContext.allReviewableFiles,
         });
-        return executeReviewWithFallback({
-          env: this.env,
-          messages,
-          repo: `${owner}/${repo}`,
-          prNumber,
-          headSha,
-        });
+        try {
+          return await executeReviewWithFallback({
+            env: this.env,
+            messages,
+            repo: `${owner}/${repo}`,
+            prNumber,
+            headSha,
+          });
+        } catch (error) {
+          if (isNonRetryableProviderError(error)) {
+            throw new NonRetryableError(error.message);
+          }
+          throw error;
+        }
       });
       batchResults.push(result);
     }
@@ -231,11 +240,11 @@ export default {
     if (plan.action === 'fetch_and_dispatch') {
       const jwt = await createAppJwt(env.GITHUB_APP_ID, env.GITHUB_APP_PRIVATE_KEY);
       const token = await getInstallationToken(jwt, installationId);
-      const ctx = await fetchPrContext(owner, repo, prNumber, token);
-      if (shouldSkipPrState(ctx.pr, { allowDraft })) {
+      const pr = await fetchPrHead(owner, repo, prNumber, token);
+      if (shouldSkipPrState(pr, { allowDraft })) {
         return new Response('Closed or draft skipped', { status: 202 });
       }
-      headSha = ctx.pr.head.sha;
+      headSha = pr.head?.sha || null;
     }
 
     if (!prNumber || !headSha) return new Response('Missing PR head', { status: 202 });
@@ -243,10 +252,17 @@ export default {
     const instanceId = plan.source === 'issue_comment'
       ? `${baseId}-m${String(plan.commentId || Date.now())}`
       : baseId;
-    await env.PR_REVIEW_WORKFLOW.create({
-      id: instanceId,
-      params: { owner, repo, prNumber, installationId, headSha, immediate, forceProvider, allowDraft },
-    });
+    try {
+      await env.PR_REVIEW_WORKFLOW.create({
+        id: instanceId,
+        params: { owner, repo, prNumber, installationId, headSha, immediate, forceProvider, allowDraft },
+      });
+    } catch (error) {
+      if (/already exists/i.test(String(error?.message || ''))) {
+        return Response.json({ accepted: true, duplicate: true, instanceId }, { status: 202 });
+      }
+      throw error;
+    }
 
     return Response.json({ accepted: true, instanceId }, { status: 202 });
   },

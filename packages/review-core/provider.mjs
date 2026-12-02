@@ -135,6 +135,12 @@ export function parseVerdict(rawText) {
   };
 }
 
+const NON_RETRYABLE_HTTP_STATUSES = new Set([400, 401, 403, 404]);
+
+export function isNonRetryableProviderError(error) {
+  return NON_RETRYABLE_HTTP_STATUSES.has(error?.status);
+}
+
 async function runOpenAiCompatibleReview({
   apiKey,
   endpoint,
@@ -160,7 +166,9 @@ async function runOpenAiCompatibleReview({
     }),
   });
   if (!res.ok) {
-    throw new Error(`LLM API failed with HTTP ${res.status}`);
+    const error = new Error(`LLM API failed with HTTP ${res.status}`);
+    error.status = res.status;
+    throw error;
   }
   const data = await res.json();
   return parseVerdict(data?.choices?.[0]?.message?.content);

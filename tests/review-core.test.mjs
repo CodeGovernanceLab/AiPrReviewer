@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { verifyWebhookSignature, createAppJwt, getGcpAccessToken } from '../packages/review-core/crypto.mjs';
-import { fetchPrContext, fetchRepoFile } from '../packages/review-core/github.mjs';
+import { fetchPrHead, fetchPrContext, fetchRepoFile } from '../packages/review-core/github.mjs';
 import {
   hasReceiptForHead,
   collectTrustedReviewProviders,
@@ -36,6 +36,7 @@ import {
   runAiServiceReview,
   buildReviewMessages,
   executeReviewWithFallback,
+  isNonRetryableProviderError,
   mergeBatchVerdicts,
 } from '../packages/review-core/provider.mjs';
 import { formatReceiptComment } from '../packages/review-core/receipt.mjs';
@@ -1926,4 +1927,31 @@ test('local CLI does not run when the refreshed head is unknown', async () => {
   });
   assert.equal(result.decision.run, false);
   assert.equal(result.decision.reason, 'head_superseded');
+});
+
+test('OpenAI-compatible HTTP 4xx attaches status and is classified non-retryable', async () => {
+  await assert.rejects(
+    () => runDeepSeekReview({
+      apiKey: 'sk-synthetic',
+      model: 'deepseek-flash',
+      messages: { system: 'review', user: 'diff' },
+    }, async () => ({ ok: false, status: 401 })),
+    error => error?.status === 401 && isNonRetryableProviderError(error)
+  );
+  assert.equal(isNonRetryableProviderError({ status: 403 }), true);
+  assert.equal(isNonRetryableProviderError({ status: 429 }), false);
+  assert.equal(isNonRetryableProviderError({ status: 500 }), false);
+});
+
+test('fetchPrHead requests only the pull request metadata endpoint', async () => {
+  const urls = [];
+  const pr = await fetchPrHead('o', 'r', 42, 'tok', async url => {
+    urls.push(url);
+    return {
+      ok: true,
+      json: async () => ({ number: 42, state: 'open', draft: false, head: { sha: 'a'.repeat(40) } }),
+    };
+  });
+  assert.deepEqual(urls, ['https://api.github.com/repos/o/r/pulls/42']);
+  assert.equal(pr.head.sha, 'a'.repeat(40));
 });

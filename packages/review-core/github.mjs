@@ -113,6 +113,10 @@ export async function fetchRepoFile(
   }
 }
 
+export async function fetchPrHead(owner, repo, prNumber, token, fetchImpl = fetch) {
+  return ghFetch(`/repos/${owner}/${repo}/pulls/${prNumber}`, token, {}, fetchImpl);
+}
+
 export async function fetchPrContext(owner, repo, prNumber, token, fetchImpl = fetch, relatedPaths = []) {
   const pr = await ghFetch(`/repos/${owner}/${repo}/pulls/${prNumber}`, token, {}, fetchImpl);
   const files = await ghFetchAllPages(`/repos/${owner}/${repo}/pulls/${prNumber}/files`, token, {}, fetchImpl);
