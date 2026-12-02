@@ -542,6 +542,42 @@ test('buildReviewBatches chunks large diffs cleanly and never skips executable g
   );
   assert.equal(oversizedAtCap.truncated, true);
   assert.equal(oversizedAtCap.batches.length, 2);
+
+  const mediumPr = buildReviewBatches([
+    mkFile('src/ui.tsx', 35000),
+    mkFile('src/styles.css', 35000),
+  ]);
+  assert.equal(mediumPr.truncated, false);
+  assert.equal(mediumPr.batches.length, 1);
+});
+
+test('buildReviewMessages injects multi-batch calibration only when totalBatches > 1', () => {
+  const singleBatch = buildReviewMessages({
+    pr: { number: 12, title: 'feat: single batch', body: '' },
+    diffText: '+export const ok = true;',
+    truncated: false,
+    agentsMd: '# Rules',
+    batchIndex: 0,
+    totalBatches: 1,
+    allFiles: ['src/ok.js'],
+  });
+  assert.doesNotMatch(singleBatch.user, /## Multi-Batch Review Calibration/);
+
+  const multiBatch = buildReviewMessages({
+    pr: { number: 13, title: 'feat: multi batch', body: '' },
+    diffText: '+export const part1 = true;',
+    truncated: false,
+    agentsMd: '# Rules',
+    batchIndex: 1,
+    totalBatches: 3,
+    allFiles: ['src/part1.js', 'src/part2.js', 'tests/part1.test.js'],
+  });
+  const boundary = /BEGIN (UNTRUSTED_PR_CONTENT_[A-Za-z0-9-]+)/.exec(multiBatch.user)?.[1];
+  assert.ok(boundary);
+  const trustedPrefix = multiBatch.user.slice(0, multiBatch.user.indexOf(`## BEGIN ${boundary}`));
+  assert.match(trustedPrefix, /## Multi-Batch Review Calibration/);
+  assert.match(trustedPrefix, /batch 2\/3/);
+  assert.match(trustedPrefix, /Do NOT emit severity "high" or "medium"/);
 });
 
 test('executeReviewWithFallback selects DeepSeek or Gemini without mixing provider identities', async () => {

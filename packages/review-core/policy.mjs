@@ -322,7 +322,7 @@ function formatDiffSection(file) {
   return `\n### ${file.filename} (${file.status}, +${file.additions}/-${file.deletions})\n\`\`\`diff\n${file.patch}\n\`\`\`\n`;
 }
 
-export function buildReviewBatches(files, { maxChars = 40000, maxBatches = 10 } = {}) {
+export function buildReviewBatches(files, { maxChars = 100000, maxBatches = 10 } = {}) {
   const batches = [];
   const allReviewableFiles = [];
   let currentText = '';
