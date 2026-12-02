@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for contributing to `Pigbibi/AiPrReviewer`.
+Thanks for contributing to `CodeGovernanceLab/AiPrReviewer`.
 
 ## Development workflow
 

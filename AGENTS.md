@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Rules for AI assistants and maintainers in `Pigbibi/AiPrReviewer`.
+Rules for AI assistants and maintainers in `CodeGovernanceLab/AiPrReviewer`.
 
 ## What this repository is
 
