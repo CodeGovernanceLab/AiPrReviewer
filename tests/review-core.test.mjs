@@ -542,13 +542,29 @@ test('buildReviewBatches chunks large diffs cleanly and never skips executable g
   );
   assert.equal(oversizedAtCap.truncated, true);
   assert.equal(oversizedAtCap.batches.length, 2);
+});
 
+test('buildReviewBatches default maxChars keeps medium PRs single-batch and still chunks large PRs', () => {
+  const mkFile = (filename, size) => ({
+    filename,
+    status: 'modified',
+    additions: 10,
+    deletions: 2,
+    patch: '+' + 'x'.repeat(size),
+  });
   const mediumPr = buildReviewBatches([
-    mkFile('src/ui.tsx', 35000),
-    mkFile('src/styles.css', 35000),
+    mkFile('src/ui.tsx', 30000),
+    mkFile('src/styles.css', 30000),
   ]);
   assert.equal(mediumPr.truncated, false);
   assert.equal(mediumPr.batches.length, 1);
+
+  const largePr = buildReviewBatches([
+    mkFile('src/a.tsx', 50000),
+    mkFile('src/b.tsx', 50000),
+  ]);
+  assert.equal(largePr.truncated, false);
+  assert.equal(largePr.batches.length, 2);
 });
 
 test('buildReviewMessages injects multi-batch calibration only when totalBatches > 1', () => {
@@ -574,10 +590,13 @@ test('buildReviewMessages injects multi-batch calibration only when totalBatches
   });
   const boundary = /BEGIN (UNTRUSTED_PR_CONTENT_[A-Za-z0-9-]+)/.exec(multiBatch.user)?.[1];
   assert.ok(boundary);
-  const trustedPrefix = multiBatch.user.slice(0, multiBatch.user.indexOf(`## BEGIN ${boundary}`));
+  const beginIdx = multiBatch.user.indexOf(`## BEGIN ${boundary}`);
+  assert.ok(beginIdx >= 0, 'untrusted BEGIN boundary must exist');
+  const trustedPrefix = multiBatch.user.slice(0, beginIdx);
   assert.match(trustedPrefix, /## Multi-Batch Review Calibration/);
   assert.match(trustedPrefix, /batch 2\/3/);
-  assert.match(trustedPrefix, /Do NOT emit severity "high" or "medium"/);
+  assert.match(trustedPrefix, /Do NOT claim that another listed file/);
+  assert.match(multiBatch.user.slice(beginIdx), /All reviewable files \(3\):/);
 });
 
 test('executeReviewWithFallback selects DeepSeek or Gemini without mixing provider identities', async () => {

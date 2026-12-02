@@ -86,9 +86,9 @@ export function buildReviewMessages({
   const multiBatchCalibrationSection = totalBatches > 1
     ? [
         '## Multi-Batch Review Calibration',
-        `1. This PR is split into ${totalBatches} review batches (this is batch ${batchIndex + 1}/${totalBatches}). Other paths listed under "All reviewable files" are reviewed separately in sibling batches.`,
-        '2. Do NOT emit severity "high" or "medium" findings (or set unresolved_findings=true) solely because another listed file, its implementation, or its test file is not shown in this batch.',
-        '3. Report only concrete bugs, security leaks, contract violations, or missing checks directly evidenced by the visible diff and related files in this batch.',
+        `1. This PR is split into ${totalBatches} review batches (this is batch ${batchIndex + 1}/${totalBatches}). Other paths listed under "All reviewable files" are reviewed in sibling batches.`,
+        '2. Do NOT claim that another listed file, its implementation, or its test file is missing or omitted from the PR solely because its diff is not in this batch, and do not emit "high" or "medium" findings on that basis alone.',
+        '3. Still report concrete bugs, security issues, and cross-file contract/signature risks evidenced in the visible diff and related files.',
       ].join('\n')
     : '';
 
