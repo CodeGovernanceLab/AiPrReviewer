@@ -45,6 +45,13 @@ export const TARGET_WORKERS = Object.freeze({
     expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_PIGBIBI_OPENCODE',
     providerSecrets: ['OPENCODE_API_KEY'],
   }),
+  'cgl-opencode': Object.freeze({
+    config: 'wrangler.cgl-opencode.toml',
+    worker: 'cgl-opencode-pr-reviewer',
+    githubAppIdEnv: 'CGL_OPENCODE_GITHUB_APP_ID',
+    expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_CGL_OPENCODE',
+    providerSecrets: ['OPENCODE_API_KEY'],
+  }),
   'qsl-gemini': Object.freeze({
     config: 'wrangler.qsl-gemini.toml',
     worker: 'qsl-gemini-pr-reviewer',
