@@ -83,6 +83,15 @@ export function buildReviewMessages({
       ].join('\n')
     : '';
 
+  const multiBatchCalibrationSection = totalBatches > 1
+    ? [
+        '## Multi-Batch Review Calibration',
+        `1. This PR is split into ${totalBatches} review batches (this is batch ${batchIndex + 1}/${totalBatches}). Other paths listed under "All reviewable files" are reviewed in sibling batches.`,
+        '2. Do NOT claim that another listed file, its implementation, or its test file is missing or omitted from the PR solely because its diff is not in this batch, and do not emit "high" or "medium" findings on that basis alone.',
+        '3. Still report concrete bugs, security issues, and cross-file contract/signature risks evidenced in the visible diff and related files.',
+      ].join('\n')
+    : '';
+
   const relatedSection = relatedFiles.length
     ? '## Related Referenced Files (read-only context)\n' + relatedFiles
         .slice(0, 3)
@@ -108,6 +117,7 @@ export function buildReviewMessages({
     agentsMd ? `## Trusted Base-Branch Review Rules (AGENTS.md)\n${agentsMd.slice(0, 6000)}\n` : '',
     securityChecklistSection,
     docsCalibrationSection,
+    multiBatchCalibrationSection,
     untrustedPrContent,
   ].filter(Boolean).join('\n');
 

@@ -322,7 +322,10 @@ function formatDiffSection(file) {
   return `\n### ${file.filename} (${file.status}, +${file.additions}/-${file.deletions})\n\`\`\`diff\n${file.patch}\n\`\`\`\n`;
 }
 
-export function buildReviewBatches(files, { maxChars = 40000, maxBatches = 10 } = {}) {
+// Default 80,000 chars (~20-25k tokens) leaves ample headroom for AGENTS.md,
+// related files, and prompt framing within 128k+ context providers while
+// keeping medium-sized PRs in a single cross-file batch.
+export function buildReviewBatches(files, { maxChars = 80000, maxBatches = 10 } = {}) {
   const batches = [];
   const allReviewableFiles = [];
   let currentText = '';
