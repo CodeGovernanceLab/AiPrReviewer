@@ -1,0 +1,49 @@
+name: Refresh OpenCode GLM Model
+
+on:
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: refresh-opencode-models
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Check latest OpenCode Go GLM model
+        id: check
+        run: |
+          node scripts/refresh-opencode-model.mjs > "$RUNNER_TEMP/report.json"
+          cat "$RUNNER_TEMP/report.json"
+          CHANGED=$(node -e "const r=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); console.log(r.changed ? 'true' : 'false');" "$RUNNER_TEMP/report.json")
+          LATEST=$(node -e "const r=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); console.log(r.latest || '');" "$RUNNER_TEMP/report.json")
+          echo "changed=$CHANGED" >> "$GITHUB_OUTPUT"
+          echo "latest=$LATEST" >> "$GITHUB_OUTPUT"
+      - name: Open tracking issue when a newer GLM model is available
+        if: steps.check.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LATEST: ${{ steps.check.outputs.latest }}
+        run: |
+          TITLE="chore(opencode): update OPENCODE_MODEL to ${LATEST}"
+          EXISTING=$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open --search "\"${TITLE}\" in:title" --json number --jq 'length')
+          if [ "$EXISTING" = "0" ]; then
+            gh issue create \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "${TITLE}" \
+              --body "Automated OpenCode Go catalog check detected a newer flagship GLM model: \`${LATEST}\`.\n\nRun \`node scripts/refresh-opencode-model.mjs --write\`, verify \`npm test\`, and open a reviewed PR before promoting per organization."
+          fi
