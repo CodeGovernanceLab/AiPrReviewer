@@ -1,0 +1,32 @@
+name: Claude PR review
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+  id-token: write
+
+jobs:
+  claude-review:
+    if: >-
+      github.event.issue.pull_request &&
+      contains(github.event.comment.body, '@claude') &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - uses: anthropics/claude-code-action@9f8ede8e419ef9c96137a6e6da7e943d25a08412 # v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: >-
+            Review this pull request thoroughly for correctness, security, and maintainability.
+            At the top of your PR comment, include a valid PrGovernance receipt marker:
+            <!-- ai-review-receipt:v1 {"review":{"provider":"claude","commit_sha":"<HEAD_SHA>","status":"completed","coverage":"complete","unresolved_findings":false}} -->
+            Set unresolved_findings to true if you find issues, and label every finding with **[CRITICAL]**, **[HIGH]**, **[MEDIUM]**, or **[LOW]**.
