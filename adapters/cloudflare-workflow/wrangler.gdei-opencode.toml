@@ -5,7 +5,7 @@ compatibility_date = "2026-01-01"
 [vars]
 AI_REVIEW_PROVIDER = "opencode"
 AI_REVIEW_PROVIDER_ROLE = "primary"
-OPENCODE_MODEL = "opencode-go/glm-5.3"
+OPENCODE_MODEL = "glm-5.3"
 GITHUB_APP_ID = "1234567"
 REVIEWER_LOGIN = "gdei-opencode-reviewer[bot]"
 FALLBACK_GRACE_MINUTES = "10"

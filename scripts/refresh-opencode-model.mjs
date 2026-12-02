@@ -24,14 +24,20 @@ export function selectLatestOpenCodeGlmModel(modelIds = []) {
   for (const rawId of modelIds) {
     const version = parseGlmVersion(rawId);
     if (!version) continue;
-    const normalized = String(rawId).trim().startsWith('opencode-go/')
-      ? String(rawId).trim()
-      : `opencode-go/${String(rawId).trim()}`;
+    const bare = String(rawId).trim().replace(/^opencode-go\//i, '');
     if (!best || compareVersions(version, best.version) > 0) {
-      best = { id: normalized, version };
+      best = { id: bare, version };
     }
   }
   return best ? best.id : null;
+}
+
+export function isNewerGlmModel(candidateModel, currentModel) {
+  const candidateVersion = parseGlmVersion(candidateModel);
+  if (!candidateVersion) return false;
+  const currentVersion = parseGlmVersion(currentModel);
+  if (!currentVersion) return true;
+  return compareVersions(candidateVersion, currentVersion) > 0;
 }
 
 export function updateWranglerOpenCodeModel(content, newModel) {
@@ -81,6 +87,7 @@ export async function runCli(argv = process.argv.slice(2), fetchImpl = fetch) {
     const abs = resolve(rootDir, rel);
     const before = readFileSync(abs, 'utf8');
     const current = /^OPENCODE_MODEL\s*=\s*"([^"]*)"/m.exec(before)?.[1] || '';
+    if (!isNewerGlmModel(latest, current)) continue;
     const after = updateWranglerOpenCodeModel(before, latest);
     if (after !== before) {
       if (write) writeFileSync(abs, after, 'utf8');
