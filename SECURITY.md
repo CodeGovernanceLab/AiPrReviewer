@@ -7,7 +7,7 @@ Security fixes are applied to the latest commit on the `main` branch.
 ## Reporting a vulnerability
 
 Do not open a public issue or pull request for suspected vulnerabilities in
-`Pigbibi/AiPrReviewer`.
+`CodeGovernanceLab/AiPrReviewer`.
 
 Use GitHub Private Vulnerability Reporting for this repository:
 

@@ -1,0 +1,18 @@
+name = "cgl-opencode-pr-reviewer"
+main = "worker.mjs"
+compatibility_date = "2026-01-01"
+
+[vars]
+AI_REVIEW_PROVIDER = "opencode"
+AI_REVIEW_PROVIDER_ROLE = "primary"
+OPENCODE_MODEL = "glm-5.3"
+GITHUB_APP_ID = "1234567"
+REVIEWER_LOGIN = "cgl-opencode-reviewer[bot]"
+FALLBACK_GRACE_MINUTES = "10"
+REVIEW_MENTION_HANDLE = "@cgl-opencode-reviewer review"
+TRUSTED_REVIEWERS_JSON = '{}'
+
+[[workflows]]
+name = "cgl-opencode-pr-review-workflow"
+binding = "PR_REVIEW_WORKFLOW"
+class_name = "PrReviewWorkflow"
