@@ -28,12 +28,15 @@ or an unpinned Wrangler version is not an approved production path.
 
 ## Promotion boundary
 
-Merging an approved pull request into `main` is the production-promotion trigger
-for the connected Cloudflare Workers Builds. Therefore, merge approval also
-authorizes the resulting automatic deployment; do not merge when production
-promotion has not been authorized.
+Merging an approved pull request into `main` triggers any Cloudflare Workers
+Builds connected to `main`. To separate code integration from per-organization
+production rollout (canary `pigbibi`, then promote `gdei` and `qsl`
+independently), prefer the manual per-target workflow
+(`.github/workflows/deploy-worker.yml`) backed by per-target GitHub Environments
+with required reviewer approval, and disable direct `main` auto-deploy on
+Workers Builds once Environments are configured.
 
-Before merge and automatic production promotion:
+Before merge or production promotion:
 
 1. The change must pass the repository's required checks.
 2. The target Cloudflare account, expected account, GitHub App, and optional

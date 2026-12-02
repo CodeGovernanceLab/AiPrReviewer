@@ -1,0 +1,71 @@
+name: Deploy Worker (Manual Per-Org)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Target Worker to promote (isolated per org environment)'
+        required: true
+        type: choice
+        options:
+          - pigbibi
+          - gdei
+          - qsl
+          - pigbibi-opencode
+          - gdei-opencode
+          - qsl-opencode
+          - pigbibi-gemini
+          - gdei-gemini
+          - qsl-gemini
+      dry_run:
+        description: 'Run deploy_guard precondition checks without deploying'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: ${{ inputs.target }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Run guarded deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          EXPECTED_CLOUDFLARE_ACCOUNT_ID_QSL: ${{ vars.EXPECTED_CLOUDFLARE_ACCOUNT_ID_QSL }}
+          EXPECTED_CLOUDFLARE_ACCOUNT_ID_GDEI: ${{ vars.EXPECTED_CLOUDFLARE_ACCOUNT_ID_GDEI }}
+          EXPECTED_CLOUDFLARE_ACCOUNT_ID_PIGBIBI: ${{ vars.EXPECTED_CLOUDFLARE_ACCOUNT_ID_PIGBIBI }}
+          EXPECTED_CLOUDFLARE_ACCOUNT_ID_QSL_OPENCODE: ${{ vars.EXPECTED_CLOUDFLARE_ACCOUNT_ID_QSL_OPENCODE }}
+          EXPECTED_CLOUDFLARE_ACCOUNT_ID_GDEI_OPENCODE: ${{ vars.EXPECTED_CLOUDFLARE_ACCOUNT_ID_GDEI_OPENCODE }}
+          EXPECTED_CLOUDFLARE_ACCOUNT_ID_PIGBIBI_OPENCODE: ${{ vars.EXPECTED_CLOUDFLARE_ACCOUNT_ID_PIGBIBI_OPENCODE }}
+          EXPECTED_CLOUDFLARE_ACCOUNT_ID_QSL_GEMINI: ${{ vars.EXPECTED_CLOUDFLARE_ACCOUNT_ID_QSL_GEMINI }}
+          EXPECTED_CLOUDFLARE_ACCOUNT_ID_GDEI_GEMINI: ${{ vars.EXPECTED_CLOUDFLARE_ACCOUNT_ID_GDEI_GEMINI }}
+          EXPECTED_CLOUDFLARE_ACCOUNT_ID_PIGBIBI_GEMINI: ${{ vars.EXPECTED_CLOUDFLARE_ACCOUNT_ID_PIGBIBI_GEMINI }}
+          GITHUB_APP_ID: ${{ vars.GITHUB_APP_ID }}
+          QSL_OPENCODE_GITHUB_APP_ID: ${{ vars.QSL_OPENCODE_GITHUB_APP_ID }}
+          GDEI_OPENCODE_GITHUB_APP_ID: ${{ vars.GDEI_OPENCODE_GITHUB_APP_ID }}
+          PIGBIBI_OPENCODE_GITHUB_APP_ID: ${{ vars.PIGBIBI_OPENCODE_GITHUB_APP_ID }}
+          QSL_GEMINI_GITHUB_APP_ID: ${{ vars.QSL_GEMINI_GITHUB_APP_ID }}
+          GDEI_GEMINI_GITHUB_APP_ID: ${{ vars.GDEI_GEMINI_GITHUB_APP_ID }}
+          PIGBIBI_GEMINI_GITHUB_APP_ID: ${{ vars.PIGBIBI_GEMINI_GITHUB_APP_ID }}
+          QSL_GEMINI_AGENT_PROJECT_ID: ${{ vars.QSL_GEMINI_AGENT_PROJECT_ID }}
+          GDEI_GEMINI_AGENT_PROJECT_ID: ${{ vars.GDEI_GEMINI_AGENT_PROJECT_ID }}
+          PIGBIBI_GEMINI_AGENT_PROJECT_ID: ${{ vars.PIGBIBI_GEMINI_AGENT_PROJECT_ID }}
+          TARGET: ${{ inputs.target }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            npx --yes --package wrangler@4.167.0 -- node adapters/cloudflare-workflow/deploy_guard.mjs "$TARGET" --dry-run
+          else
+            npx --yes --package wrangler@4.167.0 -- node adapters/cloudflare-workflow/deploy_guard.mjs "$TARGET"
+          fi
