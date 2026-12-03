@@ -1408,7 +1408,14 @@ test('fallback reviewer waits for grace and skips another provider receipt', () 
   assert.equal(ownReceipt.reason, 'own_receipt');
 });
 
-test('two-provider changes run the fallback role immediately', () => {
+test('two-provider changes wait when empty and run fallback immediately once primary exists', () => {
+  const waiting = planApiReviewer({
+    provider: 'deepseek', role: 'fallback', existingProviders: [], requiredProviders: 2,
+  });
+  assert.equal(waiting.run, false);
+  assert.equal(waiting.waitMinutes, 10);
+  assert.equal(waiting.reason, 'fallback_waiting_for_primary');
+
   const decision = planApiReviewer({
     provider: 'deepseek', role: 'fallback', existingProviders: ['opencode'], requiredProviders: 2,
   });
@@ -2009,4 +2016,42 @@ test('fetchPrHead requests only the pull request metadata endpoint', async () =>
   });
   assert.deepEqual(urls, ['https://api.github.com/repos/o/r/pulls/42']);
   assert.equal(pr.head.sha, 'a'.repeat(40));
+});
+
+test('opencode primary falls back to deepseek in-worker when DEEPSEEK_API_KEY is configured', async () => {
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    calls.push({ url, body: JSON.parse(options.body || '{}') });
+    if (calls.length === 1) {
+      return new Response('quota exceeded', { status: 429 });
+    }
+    return new Response(JSON.stringify({
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            summary: 'DeepSeek fallback ok',
+            unresolved_findings: false,
+            findings: [],
+          }),
+        },
+      }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  const result = await executeReviewWithFallback({
+    env: {
+      AI_REVIEW_PROVIDER: 'opencode',
+      OPENCODE_MODEL: 'glm-5.3',
+      OPENCODE_API_KEY: 'oc-key',
+      DEEPSEEK_API_KEY: 'ds-key',
+      DEEPSEEK_MODEL: 'deepseek-flash',
+    },
+    messages: [{ role: 'user', content: 'review' }],
+    repo: 'QuantStrategyLab/QuantRuntimeSettings',
+    prNumber: 1291,
+    headSha: 'a'.repeat(40),
+  }, fetchImpl);
+  assert.equal(result.provider, 'deepseek');
+  assert.equal(result.model, 'deepseek-flash');
+  assert.equal(result.verdict.summary, 'DeepSeek fallback ok');
+  assert.equal(calls.length, 2);
 });
