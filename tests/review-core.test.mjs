@@ -1408,7 +1408,22 @@ test('fallback reviewer waits for grace and skips another provider receipt', () 
   assert.equal(ownReceipt.reason, 'own_receipt');
 });
 
-test('two-provider changes run the fallback role immediately', () => {
+test('two-provider changes wait when empty and run fallback immediately once primary exists', () => {
+  const waiting = planApiReviewer({
+    provider: 'deepseek', role: 'fallback', existingProviders: [], requiredProviders: 2,
+  });
+  assert.equal(waiting.run, false);
+  assert.equal(waiting.waitMinutes, 10);
+  assert.equal(waiting.reason, 'fallback_waiting_for_primary');
+
+  const afterGrace = planApiReviewer({
+    provider: 'deepseek', role: 'fallback', existingProviders: [], requiredProviders: 2,
+    waitedForFallback: true,
+  });
+  assert.equal(afterGrace.run, true);
+  assert.equal(afterGrace.waitMinutes, 0);
+  assert.equal(afterGrace.reason, 'fallback_after_grace');
+
   const decision = planApiReviewer({
     provider: 'deepseek', role: 'fallback', existingProviders: ['opencode'], requiredProviders: 2,
   });
@@ -2010,3 +2025,4 @@ test('fetchPrHead requests only the pull request metadata endpoint', async () =>
   assert.deepEqual(urls, ['https://api.github.com/repos/o/r/pulls/42']);
   assert.equal(pr.head.sha, 'a'.repeat(40));
 });
+

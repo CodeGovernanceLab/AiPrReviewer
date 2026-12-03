@@ -115,7 +115,7 @@ export function planApiReviewer({
     return { run: false, waitMinutes: 0, role: normalizedRole, reason: 'quorum_satisfied' };
   }
 
-  if (normalizedRole === 'fallback' && requiredProviders < 2) {
+  if (normalizedRole === 'fallback' && (requiredProviders < 2 || existing.size === 0)) {
     if (waitedForFallback) {
       return { run: true, waitMinutes: 0, role: normalizedRole, reason: 'fallback_after_grace' };
     }
