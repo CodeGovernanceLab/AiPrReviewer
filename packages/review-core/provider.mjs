@@ -431,31 +431,17 @@ export async function executeReviewWithFallback(
   }
   if (provider === 'opencode') {
     const model = assertOpenCodeModel(env.OPENCODE_MODEL);
-    try {
-      if (!env.OPENCODE_API_KEY) throw new Error('No OpenCode review credentials configured');
-      const verdict = await runOpenCodeReview({
-        apiKey: env.OPENCODE_API_KEY,
-        baseUrl: env.OPENCODE_BASE_URL,
-        model,
-        messages,
-        repo: repo || project || env.GITHUB_REPOSITORY,
-        prNumber: prNumber ?? pr?.number,
-        headSha,
-      }, fetchImpl);
-      return { verdict, provider, model };
-    } catch (openCodeError) {
-      if (!env.DEEPSEEK_API_KEY || String(env.AI_REVIEW_FALLBACK_PROVIDER || '').trim().toLowerCase() === 'none') {
-        throw openCodeError;
-      }
-      const fallbackModel = env.DEEPSEEK_MODEL || 'deepseek-flash';
-      const verdict = await runDeepSeekReview({
-        apiKey: env.DEEPSEEK_API_KEY,
-        baseUrl: env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com/chat/completions',
-        model: fallbackModel,
-        messages,
-      }, fetchImpl);
-      return { verdict, provider: 'deepseek', model: fallbackModel };
-    }
+    if (!env.OPENCODE_API_KEY) throw new Error('No OpenCode review credentials configured');
+    const verdict = await runOpenCodeReview({
+      apiKey: env.OPENCODE_API_KEY,
+      baseUrl: env.OPENCODE_BASE_URL,
+      model,
+      messages,
+      repo: repo || project || env.GITHUB_REPOSITORY,
+      prNumber: prNumber ?? pr?.number,
+      headSha,
+    }, fetchImpl);
+    return { verdict, provider, model };
   }
   if (provider !== 'deepseek') throw new Error(`Unsupported API review provider: ${provider}`);
   if (!env.DEEPSEEK_API_KEY) throw new Error('No DeepSeek review credentials configured');
