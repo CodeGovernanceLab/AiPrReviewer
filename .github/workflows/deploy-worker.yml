@@ -68,7 +68,7 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           if [ "$DRY_RUN" = "true" ]; then
-            npx --yes --package wrangler@4.167.0 -- node adapters/cloudflare-workflow/deploy_guard.mjs "$TARGET" --dry-run
+            npx --yes --package wrangler@4.170.0 -- node adapters/cloudflare-workflow/deploy_guard.mjs "$TARGET" --dry-run
           else
-            npx --yes --package wrangler@4.167.0 -- node adapters/cloudflare-workflow/deploy_guard.mjs "$TARGET"
+            npx --yes --package wrangler@4.170.0 -- node adapters/cloudflare-workflow/deploy_guard.mjs "$TARGET"
           fi

@@ -175,6 +175,19 @@ export function buildDeployArgs(configPath, githubAppId, agentProjectId = '') {
   return args;
 }
 
+export function sanitizeCloudflareApiToken(rawToken) {
+  const token = String(rawToken || '').trim();
+  if (!token) {
+    throw new Error('Refusing deploy: CLOUDFLARE_API_TOKEN must be set explicitly');
+  }
+  if (!/^[!-~]{16,256}$/.test(token)) {
+    throw new Error(
+      `Refusing deploy: CLOUDFLARE_API_TOKEN contains invalid header characters or unexpected length (len=${token.length})`
+    );
+  }
+  return token;
+}
+
 export function runDeployCli(argv = process.argv.slice(2), env = process.env) {
   const flags = new Set(argv.filter(a => a.startsWith('--')));
   const positional = argv.filter(a => !a.startsWith('--'));
@@ -191,6 +204,12 @@ export function runDeployCli(argv = process.argv.slice(2), env = process.env) {
   if (!accountId) {
     validateDeployPreconditions({ target, env, secretNames: [], allowBootstrap });
   }
+  const apiToken = sanitizeCloudflareApiToken(env.CLOUDFLARE_API_TOKEN);
+  const wranglerEnv = {
+    ...env,
+    CLOUDFLARE_ACCOUNT_ID: accountId,
+    CLOUDFLARE_API_TOKEN: apiToken,
+  };
 
   const workflowDir = dirname(fileURLToPath(import.meta.url));
   let secretNames = [];
@@ -198,7 +217,7 @@ export function runDeployCli(argv = process.argv.slice(2), env = process.env) {
     const rawSecrets = execFileSync(
       'wrangler',
       ['secret', 'list', '--name', spec.worker, '--format', 'json'],
-      { cwd: workflowDir, env: { ...env, CLOUDFLARE_ACCOUNT_ID: accountId }, encoding: 'utf8' }
+      { cwd: workflowDir, env: wranglerEnv, encoding: 'utf8' }
     );
     secretNames = parseSecretListOutput(rawSecrets);
   }
@@ -214,7 +233,7 @@ export function runDeployCli(argv = process.argv.slice(2), env = process.env) {
   execFileSync(
     'wrangler',
     buildDeployArgs(configPath, validated.githubAppId, validated.agentProjectId),
-    { cwd: workflowDir, env: { ...env, CLOUDFLARE_ACCOUNT_ID: accountId }, stdio: 'inherit' }
+    { cwd: workflowDir, env: wranglerEnv, stdio: 'inherit' }
   );
 }
 

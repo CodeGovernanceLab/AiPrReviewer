@@ -246,3 +246,15 @@ test('OpenCode configs are primary and DeepSeek configs are fallback', async () 
     assert.match(deepseek, new RegExp(`${org}-opencode-reviewer\\[bot\\]`));
   }
 });
+
+test('sanitizeCloudflareApiToken trims valid tokens and rejects invalid header chars without echoing secret', async () => {
+  const { sanitizeCloudflareApiToken } = await import('../adapters/cloudflare-workflow/deploy_guard.mjs');
+  const valid = 'cf_token_1234567890_ABCDEF';
+  assert.equal(sanitizeCloudflareApiToken(`  ${valid}\r\n`), valid);
+  assert.throws(() => sanitizeCloudflareApiToken(''), /CLOUDFLARE_API_TOKEN must be set/);
+  assert.throws(
+    () => sanitizeCloudflareApiToken('bad\ntoken_secret_value_12345'),
+    err => /invalid header characters/.test(err.message) && !err.message.includes('token_secret_value'),
+  );
+  assert.throws(() => sanitizeCloudflareApiToken('short'), /unexpected length/);
+});
