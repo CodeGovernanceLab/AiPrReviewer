@@ -2501,6 +2501,57 @@ test('executeReviewWithFallback runs dual-model OpenCode cross-review on high-ri
   }, mockFetch), /must differ from OPENCODE_MODEL/);
 });
 
+test('planApiReviewer honours PR-level stickyProvider before fallback grace takeover', () => {
+  const stickyFallback = planApiReviewer({
+    provider: 'opencode',
+    role: 'fallback',
+    stickyProvider: 'opencode',
+    graceMinutes: 10,
+  });
+  assert.deepEqual(stickyFallback, {
+    run: true,
+    waitMinutes: 0,
+    role: 'fallback',
+    reason: 'sticky_provider',
+  });
+
+  const nonStickyWaiting = planApiReviewer({
+    provider: 'deepseek',
+    role: 'primary',
+    stickyProvider: 'opencode',
+    graceMinutes: 10,
+  });
+  assert.deepEqual(nonStickyWaiting, {
+    run: false,
+    waitMinutes: 10,
+    role: 'primary',
+    reason: 'waiting_for_sticky_provider',
+  });
+
+  const takeoverAfterGrace = planApiReviewer({
+    provider: 'deepseek',
+    role: 'primary',
+    stickyProvider: 'opencode',
+    graceMinutes: 10,
+    waitedForFallback: true,
+  });
+  assert.deepEqual(takeoverAfterGrace, {
+    run: true,
+    waitMinutes: 0,
+    role: 'primary',
+    reason: 'fallback_after_sticky_grace',
+  });
+
+  const forcedPrimary = planApiReviewer({
+    provider: 'deepseek',
+    role: 'primary',
+    stickyProvider: 'opencode',
+    forceProvider: true,
+  });
+  assert.equal(forcedPrimary.reason, 'forced');
+  assert.equal(forcedPrimary.run, true);
+});
+
 test('buildReviewBatches/Diff surface skipped lockfiles and buildReviewMessages isolates calibration vs untrusted summary', () => {
   const files = [
     { filename: 'pyproject.toml', status: 'modified', additions: 2, deletions: 0, patch: '+import-linter==2.17' },

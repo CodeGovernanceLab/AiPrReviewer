@@ -64,6 +64,13 @@ async function checkReviewQuorum({
   const requiredProviders = requiredProviderCountForReview({
     allFiles: reviewPathsFromFiles(ctx.files),
   });
+  const previousReview = findPreviousReview(ctx.comments, {
+    headSha,
+    trustedLogins: trustedReviewerLogins({
+      reviewerProviders,
+      enabledSubscriptionProviders: enabledSubscriptions,
+    }),
+  });
   const decision = planApiReviewer({
     provider,
     role: providerRole,
@@ -72,6 +79,7 @@ async function checkReviewQuorum({
     forceProvider,
     graceMinutes,
     waitedForFallback,
+    stickyProvider: previousReview?.provider ?? null,
   });
   if (!decision.run) {
     return {
@@ -84,13 +92,6 @@ async function checkReviewQuorum({
   // Re-review converges only on an ancestor previous head; rebases/force
   // pushes and compare failures fall back to a normal full review.
   let incremental = null;
-  const previousReview = findPreviousReview(ctx.comments, {
-    headSha,
-    trustedLogins: trustedReviewerLogins({
-      reviewerProviders,
-      enabledSubscriptionProviders: enabledSubscriptions,
-    }),
-  });
   if (previousReview) {
     try {
       const compare = await fetchCompareDiff({

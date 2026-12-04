@@ -96,6 +96,7 @@ export function planApiReviewer({
   forceProvider = false,
   graceMinutes = DEFAULT_FALLBACK_GRACE_MINUTES,
   waitedForFallback = false,
+  stickyProvider = null,
 } = {}) {
   const current = String(provider || '').trim().toLowerCase();
   if (!current) throw new Error('Missing API review provider');
@@ -113,6 +114,21 @@ export function planApiReviewer({
   }
   if (existing.size >= requiredProviders) {
     return { run: false, waitMinutes: 0, role: normalizedRole, reason: 'quorum_satisfied' };
+  }
+
+  const sticky = String(stickyProvider || '').trim().toLowerCase();
+  if (requiredProviders < 2 && existing.size === 0 && sticky) {
+    if (current === sticky) {
+      return { run: true, waitMinutes: 0, role: normalizedRole, reason: 'sticky_provider' };
+    }
+    if (waitedForFallback) {
+      return { run: true, waitMinutes: 0, role: normalizedRole, reason: 'fallback_after_sticky_grace' };
+    }
+    const waitMinutes = parseGraceMinutes(graceMinutes);
+    if (waitMinutes > 0) {
+      return { run: false, waitMinutes, role: normalizedRole, reason: 'waiting_for_sticky_provider' };
+    }
+    return { run: true, waitMinutes: 0, role: normalizedRole, reason: 'fallback_after_sticky_grace' };
   }
 
   if (normalizedRole === 'fallback' && (requiredProviders < 2 || existing.size === 0)) {
