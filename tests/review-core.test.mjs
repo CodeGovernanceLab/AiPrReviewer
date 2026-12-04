@@ -2406,3 +2406,25 @@ test('buildReviewBatches treats omitted patch with missing counts as truncated a
   assert.deepEqual(capped.allReviewableFiles, ['src/f0.py', 'src/f1.py', 'src/f2.py', 'src/last.py']);
 });
 
+test('buildReviewMessages includes Architecture & Maintainability Checklist for code PRs and omits it for doc-only PRs', () => {
+  const codeMsgs = buildReviewMessages({
+    pr: { number: 201, title: 'feat: add adapter', body: '' },
+    diffText: 'diff --git a/src/service.py b/src/service.py\n+def handle():\n+    return 1\n',
+    truncated: false,
+    agentsMd: '',
+    allFiles: ['src/service.py'],
+  });
+  assert.match(codeMsgs.user, /## Architecture & Maintainability Checklist/);
+  assert.match(codeMsgs.user, /Layer & Boundary Placement/);
+  assert.match(codeMsgs.user, /Semantic Duplication/);
+
+  const docMsgs = buildReviewMessages({
+    pr: { number: 202, title: 'docs: update readme', body: '' },
+    diffText: 'diff --git a/README.md b/README.md\n+hello\n',
+    truncated: false,
+    agentsMd: '',
+    allFiles: ['README.md'],
+  });
+  assert.doesNotMatch(docMsgs.user, /## Architecture & Maintainability Checklist/);
+});
+
