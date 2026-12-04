@@ -107,7 +107,7 @@ async function checkReviewQuorum({
     }
   }
 
-  const { batches, allReviewableFiles, truncated } = buildReviewBatches(ctx.files);
+  const { batches, allReviewableFiles, skippedFiles, truncated } = buildReviewBatches(ctx.files);
   if (!batches.length) return { skip: true, reason: 'empty_diff' };
   const refPaths = extractReferencedPaths(ctx.files, 3);
   const relatedFiles = [];
@@ -130,6 +130,7 @@ async function checkReviewQuorum({
     relatedFiles,
     batches,
     allReviewableFiles,
+    skippedFiles,
     truncated,
     previousReview: incremental?.previousReview || null,
     incrementalDiffText: incremental?.incrementalDiffText || '',
@@ -198,6 +199,7 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
           batchIndex: i,
           totalBatches,
           allFiles: reviewContext.allReviewableFiles,
+          skippedFiles: reviewContext.skippedFiles || [],
           previousReview: i === 0 ? reviewContext.previousReview : null,
           incrementalDiffText: i === 0 ? reviewContext.incrementalDiffText : '',
         });
