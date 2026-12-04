@@ -168,8 +168,15 @@ export function buildReviewMessages({
     `## END ${untrustedBoundary}`,
   ].filter(Boolean).join('\n');
 
+  const blockingCalibrationSection = [
+    '## Blocking vs. Advisory Calibration',
+    '1. Emit "high" or "medium" (with unresolved_findings=true) ONLY for concrete correctness bugs, security/credential/permission issues, breaking contract regressions, syntax/config errors, or missing critical tests.',
+    '2. Do NOT emit "high" or "medium" solely for PR title/description wording scope mismatches, prose/comment polish, naming preferences, or pre-existing issues outside this diff — report those as "low" with unresolved_findings=false, or omit them.',
+  ].join('\n');
+
   const user = [
     agentsMd ? `## Trusted Base-Branch Review Rules (AGENTS.md)\n${agentsMd.slice(0, 6000)}\n` : '',
+    blockingCalibrationSection,
     securityChecklistSection,
     architectureChecklistSection,
     docsCalibrationSection,
@@ -432,8 +439,35 @@ export function mergeBatchVerdicts(batchResults) {
   };
 }
 
+export function mergeCrossReviewVerdicts(primaryResult, secondaryResult) {
+  const seen = new Set();
+  const findings = [];
+  for (const res of [primaryResult, secondaryResult]) {
+    for (const f of res?.verdict?.findings || []) {
+      const key = `${String(f.severity || '').toLowerCase()}|${f.file || ''}|${f.message || ''}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        findings.push(f);
+      }
+    }
+  }
+  const summaries = [
+    primaryResult?.verdict?.summary ? `[${primaryResult.model}] ${primaryResult.verdict.summary}` : '',
+    secondaryResult?.verdict?.summary ? `[${secondaryResult.model}] ${secondaryResult.verdict.summary}` : '',
+  ].filter(Boolean);
+  return {
+    verdict: {
+      summary: summaries.join(' '),
+      unresolved_findings: Boolean(primaryResult?.verdict?.unresolved_findings || secondaryResult?.verdict?.unresolved_findings),
+      findings,
+    },
+    provider: primaryResult.provider,
+    model: `${primaryResult.model}+${secondaryResult.model}`,
+  };
+}
+
 export async function executeReviewWithFallback(
-  { env, messages, getGcpToken = getGcpAccessToken, repo, project, pr, prNumber, headSha },
+  { env, messages, getGcpToken = getGcpAccessToken, repo, project, pr, prNumber, headSha, crossReview = false },
   fetchImpl = fetch
 ) {
   const provider = String(env.AI_REVIEW_PROVIDER || 'deepseek').trim().toLowerCase();
@@ -489,15 +523,30 @@ export async function executeReviewWithFallback(
   if (provider === 'opencode') {
     const model = assertOpenCodeModel(env.OPENCODE_MODEL);
     if (!env.OPENCODE_API_KEY) throw new Error('No OpenCode review credentials configured');
-    const verdict = await runOpenCodeReview({
+    const sharedOpts = {
       apiKey: env.OPENCODE_API_KEY,
       baseUrl: env.OPENCODE_BASE_URL,
-      model,
       messages,
       repo: repo || project || env.GITHUB_REPOSITORY,
       prNumber: prNumber ?? pr?.number,
       headSha,
-    }, fetchImpl);
+    };
+    const crossModelRaw = String(env.OPENCODE_CROSS_REVIEW_MODEL || '').trim();
+    if (crossReview && crossModelRaw) {
+      const crossModel = assertOpenCodeModel(crossModelRaw);
+      if (crossModel.toLowerCase() === model.toLowerCase()) {
+        throw new Error('OPENCODE_CROSS_REVIEW_MODEL must differ from OPENCODE_MODEL');
+      }
+      const [primaryVerdict, secondaryVerdict] = await Promise.all([
+        runOpenCodeReview({ ...sharedOpts, model }, fetchImpl),
+        runOpenCodeReview({ ...sharedOpts, model: crossModel }, fetchImpl),
+      ]);
+      return mergeCrossReviewVerdicts(
+        { verdict: primaryVerdict, provider, model },
+        { verdict: secondaryVerdict, provider, model: crossModel },
+      );
+    }
+    const verdict = await runOpenCodeReview({ ...sharedOpts, model }, fetchImpl);
     return { verdict, provider, model };
   }
   if (provider !== 'deepseek') throw new Error(`Unsupported API review provider: ${provider}`);
