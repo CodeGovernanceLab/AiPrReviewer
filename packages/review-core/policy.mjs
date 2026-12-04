@@ -531,6 +531,11 @@ export function buildReviewBatches(files, { maxChars = 80000, maxBatches = 10 } 
     let section;
     if (file.patch) {
       section = formatDiffSection(file);
+      // A deleted file adds no code. When its deletion alone exceeds the batch budget,
+      // list it instead of truncating, so a large removal does not make coverage partial.
+      if (file.status === 'removed' && section.length > maxChars) {
+        section = `\n### ${filename} (removed, +0/-${deletions})\n[deleted file; removed lines not shown]\n`;
+      }
     } else {
       const header = `\n### ${filename} (${file.status}, +${additions}/-${deletions})\n`;
       if (file.status === 'removed' || hasExplicitZeroCounts) {
