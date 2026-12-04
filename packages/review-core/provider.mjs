@@ -100,6 +100,17 @@ export function buildReviewMessages({
       ].join('\n')
     : '';
 
+  const architectureChecklistSection = docOnly
+    ? ''
+    : [
+        '## Architecture & Maintainability Checklist',
+        '1. Layer & Boundary Placement: Flag domain/business logic leaked into entrypoints, CLI scripts, HTTP routes, or UI views, or forbidden cross-layer/circular imports.',
+        '2. Semantic Duplication: Flag re-implementing helpers, parsers, or adapters that already exist in the repository or shared libraries already used by the repository instead of reusing them.',
+        '3. Monolith Growth: Flag piling unrelated branches or handlers onto an already large file/function instead of extracting a cohesive collaborator.',
+        '4. Implicit State & Contract Bypass: Flag newly introduced module-level mutable globals or direct calls that bypass established abstractions/contracts.',
+        '5. Calibration: For architecture and maintainability items above, emit "medium" (with unresolved_findings=true) only for concrete boundary, duplication, or state regressions in changed code; emit "low" (with unresolved_findings=false) for minor maintainability suggestions, never demand speculative abstractions for simple code, and never downgrade correctness, security, or missing-critical-test findings.',
+      ].join('\n');
+
   const multiBatchCalibrationSection = totalBatches > 1
     ? [
         '## Multi-Batch Review Calibration',
@@ -160,6 +171,7 @@ export function buildReviewMessages({
   const user = [
     agentsMd ? `## Trusted Base-Branch Review Rules (AGENTS.md)\n${agentsMd.slice(0, 6000)}\n` : '',
     securityChecklistSection,
+    architectureChecklistSection,
     docsCalibrationSection,
     multiBatchCalibrationSection,
     reReviewCalibrationSection,
