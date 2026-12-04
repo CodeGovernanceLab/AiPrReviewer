@@ -52,30 +52,6 @@ export const TARGET_WORKERS = Object.freeze({
     expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_CGL_OPENCODE',
     providerSecrets: ['OPENCODE_API_KEY'],
   }),
-  'qsl-gemini': Object.freeze({
-    config: 'wrangler.qsl-gemini.toml',
-    worker: 'qsl-gemini-pr-reviewer',
-    githubAppIdEnv: 'QSL_GEMINI_GITHUB_APP_ID',
-    agentProjectIdEnv: 'QSL_GEMINI_AGENT_PROJECT_ID',
-    expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_QSL_GEMINI',
-    providerSecrets: ['GEMINI_API_KEY', 'GEMINI_AGENT_SERVICE_ACCOUNT_JSON'],
-  }),
-  'gdei-gemini': Object.freeze({
-    config: 'wrangler.gdei-gemini.toml',
-    worker: 'gdei-gemini-pr-reviewer',
-    githubAppIdEnv: 'GDEI_GEMINI_GITHUB_APP_ID',
-    agentProjectIdEnv: 'GDEI_GEMINI_AGENT_PROJECT_ID',
-    expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_GDEI_GEMINI',
-    providerSecrets: ['GEMINI_API_KEY', 'GEMINI_AGENT_SERVICE_ACCOUNT_JSON'],
-  }),
-  'pigbibi-gemini': Object.freeze({
-    config: 'wrangler.pigbibi-gemini.toml',
-    worker: 'pigbibi-gemini-pr-reviewer',
-    githubAppIdEnv: 'PIGBIBI_GEMINI_GITHUB_APP_ID',
-    agentProjectIdEnv: 'PIGBIBI_GEMINI_AGENT_PROJECT_ID',
-    expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_PIGBIBI_GEMINI',
-    providerSecrets: ['GEMINI_API_KEY', 'GEMINI_AGENT_SERVICE_ACCOUNT_JSON'],
-  }),
 });
 
 export const REQUIRED_BASE_SECRETS = Object.freeze([
