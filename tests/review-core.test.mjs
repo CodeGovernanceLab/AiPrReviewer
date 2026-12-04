@@ -2542,3 +2542,21 @@ test('buildReviewBatches/Diff surface skipped lockfiles and buildReviewMessages 
   assert.doesNotMatch(msgsWithoutSkipped.user, /### Skipped Lockfiles \/ Generated Files/);
 });
 
+
+test('buildReviewBatches lists an oversized deleted file without marking coverage partial', () => {
+  const big = '-'.repeat(200) + '\n';
+  const files = [
+    { filename: 'src/old.mjs', status: 'removed', additions: 0, deletions: 900, patch: big.repeat(900) },
+    { filename: 'src/new.mjs', status: 'added', additions: 3, deletions: 0, patch: '+a\n+b\n+c' },
+  ];
+  const { batches, truncated } = buildReviewBatches(files, { maxChars: 20000 });
+  assert.equal(truncated, false);
+  const text = batches.map(b => b.diffText).join('');
+  assert.match(text, /### src\/old\.mjs \(removed, \+0\/-900\)\n\[deleted file; removed lines not shown\]/);
+  assert.match(text, /\+a\n\+b\n\+c/);
+});
+
+test('buildReviewBatches still truncates an oversized modified file', () => {
+  const files = [{ filename: 'src/big.mjs', status: 'modified', additions: 900, deletions: 0, patch: ('+' + 'x'.repeat(200) + '\n').repeat(900) }];
+  assert.equal(buildReviewBatches(files, { maxChars: 20000 }).truncated, true);
+});
