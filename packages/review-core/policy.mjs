@@ -9,6 +9,7 @@ export const RECEIPT_MARKERS = [
 export const QUOTA_PATTERN = /\b(?:usage\s+limit|rate\s*limit|quota\s+(?:exceeded|reached|exhausted)|out\s+of\s+credits?|limit\s+reached|try\s+again\s+later)\b|额度已用完|达到上限/i;
 
 const SKIP_DIFF_PATH = /(?:^|\/)(?:package-lock\.json|uv\.lock|poetry\.lock|yarn\.lock|pnpm-lock\.yaml|cargo\.lock|gemfile\.lock)$|(?:^|\/)fixtures(?:\/|$)/i;
+const GENERATED_ASSET_PATH = /(?:^|\/)(?:v2_asset_map\.js|strategy_profiles_asset\.js|display_names_data\.js|runtime-catalog-projection\.json)$/i;
 const ROUTINE_BRANCH_RE = /^(?:chore\/bump-|docs\/)/i;
 const DOC_ONLY_PATH_RE = /\.(?:md|txt|rst)$/i;
 
@@ -510,21 +511,45 @@ export function buildReviewBatches(files, { maxChars = 80000, maxBatches = 10 } 
   let truncated = false;
 
   for (const file of files) {
-    if (!file.patch || SKIP_DIFF_PATH.test(file.filename || '')) continue;
+    const filename = file.filename || '';
+    // Lockfiles, fixtures, and generated asset bundles are intentionally excluded:
+    // they must not mark coverage partial or consume the per-batch diff budget.
+    if (SKIP_DIFF_PATH.test(filename) || GENERATED_ASSET_PATH.test(filename)) continue;
+
+    const hasExplicitZeroCounts = file.additions === 0 && file.deletions === 0;
+    const additions = file.additions ?? 0;
+    const deletions = file.deletions ?? 0;
+    let section;
+    if (file.patch) {
+      section = formatDiffSection(file);
+    } else {
+      const header = `\n### ${filename} (${file.status}, +${additions}/-${deletions})\n`;
+      if (file.status === 'removed' || hasExplicitZeroCounts) {
+        // Renames, mode-only changes, and empty files legitimately have no diff.
+        section = header;
+      } else {
+        // GitHub omits patches over its size limit; reviewers must still see that
+        // the file changed, and the receipt must not claim complete coverage.
+        truncated = true;
+        section = `${header}[patch omitted by GitHub API]\n`;
+      }
+    }
     allReviewableFiles.push(file.filename);
-    const section = formatDiffSection(file);
+
+    if (batches.length >= maxBatches) {
+      truncated = true;
+      continue;
+    }
 
     if (section.length > maxChars) {
       truncated = true;
       if (currentText) {
-        if (batches.length >= maxBatches) break;
         batches.push({ diffText: currentText, files: currentFiles });
         currentText = '';
         currentFiles = [];
       }
-      if (batches.length >= maxBatches) break;
+      if (batches.length >= maxBatches) continue;
       batches.push({ diffText: section.slice(0, maxChars), files: [file.filename] });
-      if (batches.length >= maxBatches) break;
       continue;
     }
 
@@ -534,7 +559,7 @@ export function buildReviewBatches(files, { maxChars = 80000, maxBatches = 10 } 
       currentFiles = [];
       if (batches.length >= maxBatches) {
         truncated = true;
-        break;
+        continue;
       }
     }
 

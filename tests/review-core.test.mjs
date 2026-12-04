@@ -572,6 +572,100 @@ test('buildReviewBatches default maxChars keeps medium PRs single-batch and stil
   assert.equal(largePr.batches.length, 2);
 });
 
+test('buildReviewBatches skips lockfiles and generated asset bundles with or without patches', () => {
+  const sourceFiles = () => [
+    { filename: 'src/a.py', status: 'modified', additions: 3, deletions: 1, patch: '+' + 'a'.repeat(200) },
+    { filename: 'src/b.py', status: 'modified', additions: 3, deletions: 1, patch: '+' + 'b'.repeat(200) },
+  ];
+  const assets = [
+    'package-lock.json',
+    'web/strategy-switch-console/v2_asset_map.js',
+    'web/strategy-switch-console/strategy_profiles_asset.js',
+    'web/strategy-switch-console/display_names_data.js',
+    'config/runtime-catalog-projection.json',
+  ];
+  const sourceNames = ['src/a.py', 'src/b.py'];
+
+  const withHugePatches = buildReviewBatches([
+    sourceFiles()[0],
+    ...assets.map(filename => ({
+      filename,
+      status: 'modified',
+      additions: 20000,
+      deletions: 0,
+      patch: '+' + 'x'.repeat(120000),
+    })),
+    sourceFiles()[1],
+  ], { maxChars: 600, maxBatches: 10 });
+  assert.equal(withHugePatches.truncated, false);
+  assert.deepEqual(withHugePatches.allReviewableFiles, sourceNames);
+  assert.equal(withHugePatches.batches.length, 1);
+  assert.doesNotMatch(withHugePatches.batches[0].diffText, /v2_asset_map|\.lock|strategy_profiles_asset|display_names_data|runtime-catalog/);
+
+  const withOmittedPatches = buildReviewBatches([
+    sourceFiles()[0],
+    ...assets.map(filename => ({
+      filename,
+      status: 'modified',
+      additions: 20000,
+      deletions: 0,
+    })),
+    sourceFiles()[1],
+  ], { maxChars: 600, maxBatches: 10 });
+  assert.equal(withOmittedPatches.truncated, false);
+  assert.deepEqual(withOmittedPatches.allReviewableFiles, sourceNames);
+  assert.equal(withOmittedPatches.batches.length, 1);
+  assert.doesNotMatch(withOmittedPatches.batches[0].diffText, /patch omitted by GitHub API/);
+});
+
+test('buildReviewBatches marks a reviewable omitted patch as truncated and partial coverage', () => {
+  const head = 'b'.repeat(40);
+  const res = buildReviewBatches([
+    { filename: 'src/strategy/engine.py', status: 'modified', additions: 5000, deletions: 10, patch: undefined },
+    { filename: 'src/strategy/params.py', status: 'modified', additions: 4, deletions: 1, patch: '+threshold = 0.5' },
+  ]);
+  assert.equal(res.truncated, true);
+  assert.deepEqual(res.allReviewableFiles, ['src/strategy/engine.py', 'src/strategy/params.py']);
+  assert.equal(res.batches.length, 1);
+  assert.match(
+    res.batches[0].diffText,
+    /### src\/strategy\/engine\.py \(modified, \+5000\/-10\)\n\[patch omitted by GitHub API\]/
+  );
+  assert.match(res.batches[0].diffText, /\+threshold = 0\.5/);
+
+  const verdict = { summary: 'Reviewed what GitHub exposed.', unresolved_findings: false, findings: [] };
+  const comment = formatReceiptComment({ headSha: head, verdict, truncated: res.truncated });
+  assert.match(comment, /"coverage":"partial"/);
+  assert.match(comment, /\*\*Coverage:\*\* partial/);
+  const complete = formatReceiptComment({ headSha: head, verdict, truncated: false });
+  assert.match(complete, /"coverage":"complete"/);
+});
+
+test('buildReviewBatches keeps patchless renames, removals, and empty files reviewable without truncating', () => {
+  const res = buildReviewBatches([
+    { filename: 'src/old-name.js', status: 'renamed', additions: 0, deletions: 0, patch: undefined },
+    { filename: 'src/new-name.js', status: 'renamed', additions: 0, deletions: 0, patch: undefined },
+    { filename: 'src/deleted.js', status: 'removed', additions: 0, deletions: 12, patch: undefined },
+    { filename: 'src/empty.js', status: 'added', additions: 0, deletions: 0, patch: '' },
+    { filename: 'src/real.js', status: 'modified', additions: 2, deletions: 0, patch: '+ok' },
+  ]);
+  assert.equal(res.truncated, false);
+  assert.deepEqual(res.allReviewableFiles, [
+    'src/old-name.js',
+    'src/new-name.js',
+    'src/deleted.js',
+    'src/empty.js',
+    'src/real.js',
+  ]);
+  assert.equal(res.batches.length, 1);
+  const text = res.batches[0].diffText;
+  assert.match(text, /### src\/old-name\.js \(renamed, \+0\/-0\)\n\n### src\/new-name\.js/);
+  assert.match(text, /### src\/deleted\.js \(removed, \+0\/-12\)\n/);
+  assert.match(text, /### src\/empty\.js \(added, \+0\/-0\)\n/);
+  assert.match(text, /\+ok/);
+  assert.doesNotMatch(text, /patch omitted by GitHub API/);
+});
+
 test('buildReviewMessages injects multi-batch calibration only when totalBatches > 1', () => {
   const singleBatch = buildReviewMessages({
     pr: { number: 12, title: 'feat: single batch', body: '' },
@@ -2290,3 +2384,25 @@ test('fetchCompareDiff keeps only files the pull request changes', async () => {
   assert.match(result.diffText, /src\/mine\.js/);
   assert.doesNotMatch(result.diffText, /from-main/);
 });
+test('buildReviewBatches treats omitted patch with missing counts as truncated and retains filenames past maxBatches', () => {
+  const missingCounts = buildReviewBatches([
+    { filename: 'src/a.js', status: 'modified' },
+  ]);
+  assert.equal(missingCounts.truncated, true);
+  assert.deepEqual(missingCounts.allReviewableFiles, ['src/a.js']);
+  assert.match(missingCounts.batches[0].diffText, /\[patch omitted by GitHub API\]/);
+
+  const files = Array.from({ length: 3 }, (_, i) => ({
+    filename: `src/f${i}.py`,
+    status: 'modified',
+    additions: 10,
+    deletions: 0,
+    patch: 'x'.repeat(200),
+  }));
+  files.push({ filename: 'src/last.py', status: 'modified', additions: 50, deletions: 5 });
+  const capped = buildReviewBatches(files, { maxChars: 150, maxBatches: 2 });
+  assert.equal(capped.truncated, true);
+  assert.equal(capped.batches.length, 2);
+  assert.deepEqual(capped.allReviewableFiles, ['src/f0.py', 'src/f1.py', 'src/f2.py', 'src/last.py']);
+});
+
