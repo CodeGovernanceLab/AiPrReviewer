@@ -13,6 +13,10 @@ import {
   buildReviewBatches,
   shouldSkipPrState,
   planPullRequestWebhook,
+  findPreviousReview,
+  trustedReviewerLogins,
+  fetchCompareDiff,
+  selectIncrementalReview,
 } from '../../packages/review-core/policy.mjs';
 import {
   buildReviewMessages,
@@ -77,6 +81,32 @@ async function checkReviewQuorum({
     };
   }
 
+  // Re-review converges only on an ancestor previous head; rebases/force
+  // pushes and compare failures fall back to a normal full review.
+  let incremental = null;
+  const previousReview = findPreviousReview(ctx.comments, {
+    headSha,
+    trustedLogins: trustedReviewerLogins({
+      reviewerProviders,
+      enabledSubscriptionProviders: enabledSubscriptions,
+    }),
+  });
+  if (previousReview) {
+    try {
+      const compare = await fetchCompareDiff({
+        owner,
+        repo,
+        base: previousReview.headSha,
+        head: headSha,
+        token,
+        onlyPaths: reviewPathsFromFiles(ctx.files),
+      });
+      incremental = selectIncrementalReview({ previousReview, compare, headSha });
+    } catch {
+      incremental = null;
+    }
+  }
+
   const { batches, allReviewableFiles, truncated } = buildReviewBatches(ctx.files);
   if (!batches.length) return { skip: true, reason: 'empty_diff' };
   const refPaths = extractReferencedPaths(ctx.files, 3);
@@ -101,6 +131,8 @@ async function checkReviewQuorum({
     batches,
     allReviewableFiles,
     truncated,
+    previousReview: incremental?.previousReview || null,
+    incrementalDiffText: incremental?.incrementalDiffText || '',
     existingProviders,
     requiredProviders,
   };
@@ -166,6 +198,8 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
           batchIndex: i,
           totalBatches,
           allFiles: reviewContext.allReviewableFiles,
+          previousReview: i === 0 ? reviewContext.previousReview : null,
+          incrementalDiffText: i === 0 ? reviewContext.incrementalDiffText : '',
         });
         try {
           return await executeReviewWithFallback({
