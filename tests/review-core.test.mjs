@@ -2426,6 +2426,79 @@ test('buildReviewMessages includes Architecture & Maintainability Checklist for 
     allFiles: ['README.md'],
   });
   assert.doesNotMatch(docMsgs.user, /## Architecture & Maintainability Checklist/);
+  assert.match(codeMsgs.user, /## Blocking vs\. Advisory Calibration/);
+  assert.match(codeMsgs.user, /PR title\/description wording scope mismatches/);
+});
+
+test('executeReviewWithFallback runs dual-model OpenCode cross-review on high-risk PRs when configured', async () => {
+  const modelsSeen = [];
+  const mockFetch = async (_url, opts) => {
+    const body = JSON.parse(opts.body);
+    modelsSeen.push(body.model);
+    const payload = body.model === 'glm-5.3'
+      ? { summary: 'Primary clean.', unresolved_findings: false, findings: [] }
+      : {
+          summary: 'Secondary found auth issue.',
+          unresolved_findings: true,
+          findings: [{ severity: 'high', file: 'src/auth.mjs', message: 'Missing signature check' }],
+        };
+    return {
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: JSON.stringify(payload) } }] }),
+    };
+  };
+
+  const result = await executeReviewWithFallback({
+    env: {
+      AI_REVIEW_PROVIDER: 'opencode',
+      OPENCODE_API_KEY: 'test-key',
+      OPENCODE_MODEL: 'glm-5.3',
+      OPENCODE_CROSS_REVIEW_MODEL: 'kimi-k2.5',
+    },
+    messages: { system: 'sys', user: 'usr' },
+    repo: 'CodeGovernanceLab/AgentOps',
+    prNumber: 99,
+    headSha: 'a'.repeat(40),
+    crossReview: true,
+  }, mockFetch);
+
+  assert.deepEqual(modelsSeen.sort(), ['glm-5.3', 'kimi-k2.5']);
+  assert.equal(result.model, 'glm-5.3+kimi-k2.5');
+  assert.equal(result.verdict.unresolved_findings, true);
+  assert.equal(result.verdict.findings.length, 1);
+
+  // When crossReview is false, only the primary model runs.
+  modelsSeen.length = 0;
+  const single = await executeReviewWithFallback({
+    env: {
+      AI_REVIEW_PROVIDER: 'opencode',
+      OPENCODE_API_KEY: 'test-key',
+      OPENCODE_MODEL: 'glm-5.3',
+      OPENCODE_CROSS_REVIEW_MODEL: 'kimi-k2.5',
+    },
+    messages: { system: 'sys', user: 'usr' },
+    repo: 'CodeGovernanceLab/AgentOps',
+    prNumber: 99,
+    headSha: 'a'.repeat(40),
+    crossReview: false,
+  }, mockFetch);
+  assert.deepEqual(modelsSeen, ['glm-5.3']);
+  assert.equal(single.model, 'glm-5.3');
+
+  // Identical cross-review model is rejected.
+  await assert.rejects(() => executeReviewWithFallback({
+    env: {
+      AI_REVIEW_PROVIDER: 'opencode',
+      OPENCODE_API_KEY: 'test-key',
+      OPENCODE_MODEL: 'glm-5.3',
+      OPENCODE_CROSS_REVIEW_MODEL: 'glm-5.3',
+    },
+    messages: { system: 'sys', user: 'usr' },
+    repo: 'CodeGovernanceLab/AgentOps',
+    prNumber: 99,
+    headSha: 'a'.repeat(40),
+    crossReview: true,
+  }, mockFetch), /must differ from OPENCODE_MODEL/);
 });
 
 test('buildReviewBatches/Diff surface skipped lockfiles and buildReviewMessages isolates calibration vs untrusted summary', () => {

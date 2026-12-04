@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   isNewerGlmModel,
+  isNewerKimiModel,
   selectLatestOpenCodeGlmModel,
+  selectLatestOpenCodeKimiModel,
+  updateWranglerCrossReviewModel,
   updateWranglerOpenCodeModel,
 } from '../scripts/refresh-opencode-model.mjs';
 
@@ -30,4 +33,20 @@ test('updateWranglerOpenCodeModel updates OPENCODE_MODEL and rejects invalid mod
   assert.match(updated, /OPENCODE_MODEL = "glm-5\.3"/);
   assert.throws(() => updateWranglerOpenCodeModel(sample, 'deepseek-v4'), /Refusing invalid/);
   assert.throws(() => updateWranglerOpenCodeModel(sample, 'replace-with-opencode-model'), /Refusing invalid/);
+});
+
+test('selectLatestOpenCodeKimiModel and updateWranglerCrossReviewModel track latest Kimi flagship', () => {
+  const latest = selectLatestOpenCodeKimiModel([
+    'opencode-go/kimi-k2.5',
+    'opencode-go/kimi-k3',
+    'opencode-go/kimi-k3.1-pro',
+    'opencode-go/kimi-k3.2-preview',
+    'opencode-go/deepseek-v4-pro',
+  ]);
+  assert.equal(latest, 'kimi-k3.1-pro');
+  assert.equal(isNewerKimiModel('kimi-k3.1-pro', 'kimi-k3'), true);
+  assert.equal(isNewerKimiModel('kimi-k3', 'kimi-k3.1-pro'), false);
+  const sample = '[vars]\nOPENCODE_MODEL = "glm-5.3"\nOPENCODE_CROSS_REVIEW_MODEL = "kimi-k3"\n';
+  const updated = updateWranglerCrossReviewModel(sample, 'kimi-k3.1-pro');
+  assert.match(updated, /OPENCODE_CROSS_REVIEW_MODEL = "kimi-k3\.1-pro"/);
 });
