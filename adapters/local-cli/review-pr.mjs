@@ -205,7 +205,7 @@ async function main() {
     return;
   }
 
-  const { diffText, truncated, includedFiles } = buildReviewDiff(ctx.files);
+  const { diffText, truncated, includedFiles, skippedFiles } = buildReviewDiff(ctx.files);
   const refPaths = extractReferencedPaths(ctx.files, 3);
   const relatedFiles = [];
   for (const relPath of refPaths) {
@@ -246,6 +246,7 @@ async function main() {
     agentsMd: ctx.agentsMd,
     relatedFiles,
     allFiles: includedFiles,
+    skippedFiles,
     previousReview: incremental?.previousReview || null,
     incrementalDiffText: incremental?.incrementalDiffText || '',
   });

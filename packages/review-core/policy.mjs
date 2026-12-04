@@ -506,6 +506,7 @@ function formatDiffSection(file) {
 export function buildReviewBatches(files, { maxChars = 80000, maxBatches = 10 } = {}) {
   const batches = [];
   const allReviewableFiles = [];
+  const skippedFiles = [];
   let currentText = '';
   let currentFiles = [];
   let truncated = false;
@@ -514,7 +515,15 @@ export function buildReviewBatches(files, { maxChars = 80000, maxBatches = 10 } 
     const filename = file.filename || '';
     // Lockfiles, fixtures, and generated asset bundles are intentionally excluded:
     // they must not mark coverage partial or consume the per-batch diff budget.
-    if (SKIP_DIFF_PATH.test(filename) || GENERATED_ASSET_PATH.test(filename)) continue;
+    if (SKIP_DIFF_PATH.test(filename) || GENERATED_ASSET_PATH.test(filename)) {
+      skippedFiles.push({
+        filename,
+        status: file.status || 'modified',
+        additions: file.additions ?? 0,
+        deletions: file.deletions ?? 0,
+      });
+      continue;
+    }
 
     const hasExplicitZeroCounts = file.additions === 0 && file.deletions === 0;
     const additions = file.additions ?? 0;
@@ -573,16 +582,17 @@ export function buildReviewBatches(files, { maxChars = 80000, maxBatches = 10 } 
     truncated = true;
   }
 
-  return { batches, allReviewableFiles, truncated };
+  return { batches, allReviewableFiles, skippedFiles, truncated };
 }
 
 export function buildReviewDiff(files, maxChars = 60000) {
-  const { batches, truncated } = buildReviewBatches(files, { maxChars, maxBatches: 1 });
+  const { batches, skippedFiles, truncated } = buildReviewBatches(files, { maxChars, maxBatches: 1 });
   const first = batches[0];
   return {
     diffText: first ? first.diffText : '',
     truncated,
     includedFiles: first ? first.files : [],
+    skippedFiles,
   };
 }
 

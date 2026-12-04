@@ -2501,3 +2501,44 @@ test('executeReviewWithFallback runs dual-model OpenCode cross-review on high-ri
   }, mockFetch), /must differ from OPENCODE_MODEL/);
 });
 
+test('buildReviewBatches/Diff surface skipped lockfiles and buildReviewMessages isolates calibration vs untrusted summary', () => {
+  const files = [
+    { filename: 'pyproject.toml', status: 'modified', additions: 2, deletions: 0, patch: '+import-linter==2.17' },
+    { filename: 'uv.lock', status: 'modified', additions: 149, deletions: 0, patch: '+' + 'z'.repeat(10000) },
+  ];
+  const batched = buildReviewBatches(files);
+  assert.equal(batched.truncated, false);
+  assert.deepEqual(batched.allReviewableFiles, ['pyproject.toml']);
+  assert.deepEqual(batched.skippedFiles, [
+    { filename: 'uv.lock', status: 'modified', additions: 149, deletions: 0 },
+  ]);
+
+  const diffed = buildReviewDiff(files);
+  assert.deepEqual(diffed.skippedFiles, batched.skippedFiles);
+
+  const msgsWithSkipped = buildReviewMessages({
+    pr: { number: 578, title: 'chore(ci): lock import-linter', body: '' },
+    diffText: batched.batches[0].diffText,
+    truncated: batched.truncated,
+    agentsMd: '',
+    allFiles: batched.allReviewableFiles,
+    skippedFiles: batched.skippedFiles,
+  });
+  const boundaryIdx = msgsWithSkipped.user.indexOf('## BEGIN UNTRUSTED_PR_CONTENT_');
+  const calibrationIdx = msgsWithSkipped.user.indexOf('## Skipped Lockfiles & Generated Files Calibration');
+  const summaryIdx = msgsWithSkipped.user.indexOf('### Skipped Lockfiles / Generated Files');
+  assert.ok(calibrationIdx >= 0 && calibrationIdx < boundaryIdx);
+  assert.ok(summaryIdx > boundaryIdx);
+  assert.match(msgsWithSkipped.user, /- uv\.lock \(modified, \+149\/-0\)/);
+
+  const msgsWithoutSkipped = buildReviewMessages({
+    pr: { number: 579, title: 'fix: minor', body: '' },
+    diffText: batched.batches[0].diffText,
+    truncated: false,
+    agentsMd: '',
+    allFiles: batched.allReviewableFiles,
+  });
+  assert.doesNotMatch(msgsWithoutSkipped.user, /Skipped Lockfiles & Generated Files Calibration/);
+  assert.doesNotMatch(msgsWithoutSkipped.user, /### Skipped Lockfiles \/ Generated Files/);
+});
+

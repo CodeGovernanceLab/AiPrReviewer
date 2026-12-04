@@ -67,6 +67,7 @@ export function buildReviewMessages({
   batchIndex = 0,
   totalBatches = 1,
   allFiles = [],
+  skippedFiles = [],
   previousReview = null,
   incrementalDiffText = '',
 }) {
@@ -120,6 +121,16 @@ export function buildReviewMessages({
       ].join('\n')
     : '';
 
+  const skippedList = Array.isArray(skippedFiles) ? skippedFiles.filter(f => f && f.filename) : [];
+
+  const skippedFilesCalibrationSection = skippedList.length
+    ? [
+        '## Skipped Lockfiles & Generated Files Calibration',
+        '1. Lockfiles, fixtures, and generated asset bundles listed under "Skipped Lockfiles / Generated Files" ARE modified in this PR at the reviewed head SHA; their patches are omitted only to preserve diff budget.',
+        '2. Do NOT claim that a listed lockfile or generated bundle is missing, omitted, or un-updated solely because its patch is not shown, and do not emit "high" or "medium" findings on that basis alone — rely on CI lock/asset checks instead.',
+      ].join('\n')
+    : '';
+
   const incrementalDiff = String(incrementalDiffText || '');
   const incrementalDiffTruncated = incrementalDiff.length > INCREMENTAL_DIFF_MAX_CHARS;
   const incrementalDiffSlice = incrementalDiff.slice(0, INCREMENTAL_DIFF_MAX_CHARS);
@@ -157,11 +168,20 @@ export function buildReviewMessages({
     ? `### Review Batch ${batchIndex + 1}/${totalBatches}\nAll reviewable files (${allFiles.length}): ${allFiles.slice(0, 80).join(', ')}`
     : '';
 
+  const skippedFilesHeader = skippedList.length
+    ? `### Skipped Lockfiles / Generated Files (patches intentionally omitted, ${skippedList.length} file${skippedList.length === 1 ? '' : 's'})\n` +
+      skippedList
+        .slice(0, 40)
+        .map(f => `- ${f.filename} (${f.status || 'modified'}, +${f.additions ?? 0}/-${f.deletions ?? 0})`)
+        .join('\n')
+    : '';
+
   const untrustedPrContent = [
     `## BEGIN ${untrustedBoundary}`,
     `## PR #${pr.number}: ${pr.title}`,
     pr.body ? `### Description\n${pr.body.slice(0, 2000)}\n` : '',
     batchHeader,
+    skippedFilesHeader,
     relatedSection,
     previousReviewContent,
     `## Diff${truncated ? ' (truncated)' : ''}${diffText}`,
@@ -181,6 +201,7 @@ export function buildReviewMessages({
     architectureChecklistSection,
     docsCalibrationSection,
     multiBatchCalibrationSection,
+    skippedFilesCalibrationSection,
     reReviewCalibrationSection,
     untrustedPrContent,
   ].filter(Boolean).join('\n');
