@@ -47,8 +47,8 @@ variable (`QSL_OPENCODE_GITHUB_APP_ID`, `GDEI_OPENCODE_GITHUB_APP_ID`, or
 `PIGBIBI_OPENCODE_GITHUB_APP_ID`), App private key, webhook secret, and
 `OPENCODE_API_KEY`.
 
-The legacy Gemini configuration files remain in the repository until a follow-up
-removal; they are not part of the explicit OpenCode/DeepSeek chain.
+The Gemini reviewer deployments are retired; the Gemini provider code remains
+available but no target deploys it.
 
 An explicit `@<reviewer> review` mention forces that App's provider to review the exact
 head even when another provider has already completed. It never duplicates its own
