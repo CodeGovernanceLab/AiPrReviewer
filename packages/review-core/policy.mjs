@@ -1,4 +1,4 @@
-// Pure routing, diff trimming, and receipt detection for review-core.
+// Pure routing, diff trimming, receipt detection, and re-review helpers for review-core.
 
 export const RECEIPT_MARKERS = [
   'ai-review-receipt:v1',
@@ -26,6 +26,171 @@ function extractMarkerPayload(body, marker) {
   } catch {
     return undefined;
   }
+}
+
+const RECEIPT_FINDING_LINE_RE = /^\s*[-*]\s*\*\*\[([A-Za-z]+)\]\*\*\s*(.+?)\s*:\s*(.+)$/;
+const REVIEW_SEVERITIES = new Set(['high', 'medium', 'low']);
+const COMPARE_SHA_RE = /^[0-9a-f]{7,64}$/i;
+
+// Receipts render findings as "- **[SEV]** file: message" (file usually backticked).
+export function parseReceiptFindings(body) {
+  const findings = [];
+  for (const line of String(body || '').split('\n')) {
+    const match = RECEIPT_FINDING_LINE_RE.exec(line);
+    if (!match) continue;
+    const severity = match[1].trim().toLowerCase();
+    if (!REVIEW_SEVERITIES.has(severity)) continue;
+    let file = match[2].trim();
+    if (file.length >= 2 && file.startsWith('`') && file.endsWith('`')) {
+      file = file.slice(1, -1).trim();
+    }
+    const message = match[3].trim();
+    if (!message) continue;
+    findings.push({ severity, file, message });
+  }
+  return findings;
+}
+
+// Returns the newest completed receipt from a trusted login on an earlier head.
+export function findPreviousReview(comments, { headSha = '', trustedLogins = [] } = {}) {
+  const trustedInput = typeof trustedLogins === 'string'
+    ? [trustedLogins]
+    : Array.isArray(trustedLogins) || trustedLogins instanceof Set
+      ? [...trustedLogins]
+      : Object.keys(trustedLogins || {});
+  const trusted = new Set(
+    trustedInput
+      .map(login => String(login || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  if (!trusted.size) return null;
+
+  let newest = null;
+  let newestAt = -Infinity;
+  for (const comment of Array.isArray(comments) ? comments : []) {
+    if (typeof comment?.body !== 'string') continue;
+    const login = String(comment?.user?.login || '').trim().toLowerCase();
+    if (!trusted.has(login)) continue;
+
+    const marker = comment.body.includes('ai-review-receipt:v1')
+      ? 'ai-review-receipt:v1'
+      : comment.body.includes('codex-review-receipt:v1') ? 'codex-review-receipt:v1' : null;
+    if (!marker) continue;
+    const receipt = extractMarkerPayload(comment.body, marker);
+    const review = receipt?.review;
+    if (!review) continue;
+
+    const commitSha = String(review.commit_sha || '').trim();
+    if (!commitSha || commitSha === headSha) continue;
+    if (review.status && String(review.status).toLowerCase() !== 'completed') continue;
+
+    const timestamp = Date.parse(comment.updated_at || comment.created_at || '');
+    const rank = Number.isFinite(timestamp) ? timestamp : -Infinity;
+    // Strictly newer wins; tied/missing timestamps use later list order.
+    if (newest && rank < newestAt) continue;
+    newest = { headSha: commitSha, findings: parseReceiptFindings(comment.body) };
+    newestAt = rank;
+  }
+  return newest;
+}
+
+// The identities collectTrustedReviewProviders() accepts for this run.
+export function trustedReviewerLogins({
+  reviewerProviders = {},
+  enabledSubscriptionProviders,
+  codexEnabled,
+  claudeEnabled,
+} = {}) {
+  const enabledSubscriptions = enabledSubscriptionSet({
+    enabledSubscriptionProviders,
+    codexEnabled,
+    claudeEnabled,
+  });
+  const logins = new Set();
+  for (const [login, providers] of normalizedReviewerProviders(reviewerProviders)) {
+    const provider = [...providers][0];
+    if ((provider === 'codex' || provider === 'claude') && !enabledSubscriptions.has(provider)) continue;
+    logins.add(login);
+  }
+  if (enabledSubscriptions.has('codex')) {
+    for (const login of TRUSTED_CODEX_LOGINS) logins.add(login);
+  }
+  if (enabledSubscriptions.has('claude')) {
+    for (const login of TRUSTED_CLAUDE_LOGINS) logins.add(login);
+  }
+  return [...logins].sort();
+}
+
+// Only an ancestor previous head (GitHub compare status "ahead") is incremental.
+export function selectIncrementalReview({ previousReview, compare, headSha = '' } = {}) {
+  if (!previousReview?.headSha) return null;
+  if (headSha && previousReview.headSha === headSha) return null;
+  if (String(compare?.status || '').trim().toLowerCase() !== 'ahead') return null;
+  const incrementalDiffText = String(compare?.diffText || '').trim();
+  if (!incrementalDiffText) return null;
+  return {
+    previousReview: {
+      headSha: previousReview.headSha,
+      findings: Array.isArray(previousReview.findings) ? previousReview.findings : [],
+    },
+    incrementalDiffText,
+  };
+}
+
+function compareFilesToDiff(files, onlyPaths = null) {
+  if (!Array.isArray(files)) return '';
+  return files.flatMap(file => {
+    const filename = String(file?.filename || '').trim();
+    if (!filename) return [];
+    // Keep only files this pull request changes; base-branch changes merged into
+    // the PR branch since the earlier head are not the author's work.
+    if (onlyPaths && !onlyPaths.has(filename)) return [];
+    const previous = String(file?.previous_filename || filename).trim();
+    const patch = typeof file?.patch === 'string' ? file.patch : '';
+    return [`diff --git a/${previous} b/${filename}\n--- a/${previous}\n+++ b/${filename}\n${patch}`];
+  }).join('\n');
+}
+
+// GitHub compare API reader. Network failures are the caller's cue to fall
+// back to a normal full review, so callers wrap this in try/catch.
+export async function fetchCompareDiff(
+  { owner, repo, base, head, token, onlyPaths = null },
+  fetchImpl = fetch
+) {
+  const baseSha = String(base || '').trim();
+  const headSha = String(head || '').trim();
+  if (!owner || !repo || !COMPARE_SHA_RE.test(baseSha) || !COMPARE_SHA_RE.test(headSha)) {
+    return { status: 'invalid', diffText: '' };
+  }
+  const res = await fetchImpl(
+    `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/compare/${baseSha}...${headSha}`,
+    {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${token}`,
+        'User-Agent': 'ai-pr-reviewer/1.0',
+        'X-GitHub-Api-Version': '2022-11-28',
+      },
+    }
+  );
+  if (!res.ok) {
+    try {
+      await res.body?.cancel?.();
+    } catch {
+      // Keep the HTTP failure authoritative; only cleanup was attempted.
+    }
+    const error = new Error(`GitHub compare request failed (${res.status})`);
+    error.status = res.status;
+    throw error;
+  }
+  const data = await res.json();
+  const status = String(data?.status || '').trim();
+  return {
+    status,
+    diffText: status === 'ahead'
+      ? compareFilesToDiff(data?.files, onlyPaths ? new Set(onlyPaths) : null)
+      : '',
+  };
 }
 
 export function isReviewInProgressForHead(
@@ -142,6 +307,28 @@ function completedReceiptProvider(comment, headSha, reviewerProviders) {
   return allowed?.has(claimed) ? claimed : null;
 }
 
+function enabledSubscriptionSet({
+  enabledSubscriptionProviders,
+  codexEnabled,
+  claudeEnabled,
+} = {}) {
+  let configuredSubscriptions = enabledSubscriptionProviders;
+  if (configuredSubscriptions == null && (codexEnabled !== undefined || claudeEnabled !== undefined)) {
+    configuredSubscriptions = [];
+    if (codexEnabled === true) configuredSubscriptions.push('codex');
+    if (claudeEnabled === true) configuredSubscriptions.push('claude');
+  }
+  return new Set(
+    (configuredSubscriptions == null
+      ? ['codex', 'claude']
+      : typeof configuredSubscriptions === 'string'
+        ? [configuredSubscriptions]
+        : [...configuredSubscriptions])
+      .map(value => String(value || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+}
+
 export function collectTrustedReviewProviders(
   comments = [],
   headSha = '',
@@ -153,21 +340,11 @@ export function collectTrustedReviewProviders(
   } = {}
 ) {
   const trusted = normalizedReviewerProviders(reviewerProviders);
-  let configuredSubscriptions = enabledSubscriptionProviders;
-  if (configuredSubscriptions == null && (codexEnabled !== undefined || claudeEnabled !== undefined)) {
-    configuredSubscriptions = [];
-    if (codexEnabled === true) configuredSubscriptions.push('codex');
-    if (claudeEnabled === true) configuredSubscriptions.push('claude');
-  }
-  const enabledSubscriptions = new Set(
-    (configuredSubscriptions == null
-      ? ['codex', 'claude']
-      : typeof configuredSubscriptions === 'string'
-        ? [configuredSubscriptions]
-        : [...configuredSubscriptions])
-      .map(value => String(value || '').trim().toLowerCase())
-      .filter(Boolean)
-  );
+  const enabledSubscriptions = enabledSubscriptionSet({
+    enabledSubscriptionProviders,
+    codexEnabled,
+    claudeEnabled,
+  });
 
   const seenLogins = new Set();
   const providers = new Set();

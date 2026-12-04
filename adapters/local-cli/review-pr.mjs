@@ -13,6 +13,10 @@ import {
   reviewerProvidersFromEnv,
   extractReferencedPaths,
   buildReviewDiff,
+  findPreviousReview,
+  trustedReviewerLogins,
+  fetchCompareDiff,
+  selectIncrementalReview,
 } from '../../packages/review-core/policy.mjs';
 import {
   buildReviewMessages,
@@ -150,6 +154,10 @@ async function main() {
   const provider = String(process.env.AI_REVIEW_PROVIDER || 'deepseek').trim().toLowerCase();
   const role = normalizeApiReviewerRole(process.env.AI_REVIEW_PROVIDER_ROLE || 'primary');
   const reviewerProviders = reviewerProvidersFromEnv(process.env);
+  const trustedLogins = trustedReviewerLogins({
+    reviewerProviders,
+    enabledSubscriptionProviders: enabledSubscriptions,
+  });
   const collectProviders = comments => collectTrustedReviewProviders(comments, headSha, {
     reviewerProviders,
     enabledSubscriptionProviders: enabledSubscriptions,
@@ -212,6 +220,25 @@ async function main() {
     );
     if (content) relatedFiles.push({ path: relPath, content });
   }
+
+  let incremental = null;
+  const previousReview = findPreviousReview(ctx.comments, { headSha, trustedLogins });
+  if (previousReview) {
+    try {
+      const compare = await fetchCompareDiff({
+        owner,
+        repo,
+        base: previousReview.headSha,
+        head: headSha,
+        token,
+        onlyPaths: reviewPathsFromFiles(ctx.files),
+      });
+      incremental = selectIncrementalReview({ previousReview, compare, headSha });
+    } catch {
+      incremental = null;
+    }
+  }
+
   const messages = buildReviewMessages({
     pr: ctx.pr,
     diffText,
@@ -219,6 +246,8 @@ async function main() {
     agentsMd: ctx.agentsMd,
     relatedFiles,
     allFiles: includedFiles,
+    previousReview: incremental?.previousReview || null,
+    incrementalDiffText: incremental?.incrementalDiffText || '',
   });
 
   const result = await executeReviewWithFallback({
