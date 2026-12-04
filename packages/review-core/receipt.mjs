@@ -1,6 +1,6 @@
 // Standard PrGovernance ai-review-receipt:v1 formatter.
 
-export function formatReceiptComment({ headSha, provider = 'deepseek', model = 'deepseek-chat', verdict, truncated = false }) {
+export function formatReceiptComment({ headSha, provider = 'deepseek', model = 'deepseek-flash', verdict, truncated = false }) {
   const receipt = {
     review: {
       provider,
