@@ -13,9 +13,6 @@ Builds. Preview builds remain disabled.
 | `qsl-opencode` | `qsl-opencode-pr-reviewer` | `wrangler.qsl-opencode.toml` |
 | `gdei-opencode` | `gdei-opencode-pr-reviewer` | `wrangler.gdei-opencode.toml` |
 | `pigbibi-opencode` | `pigbibi-opencode-pr-reviewer` | `wrangler.pigbibi-opencode.toml` |
-| `qsl-gemini` | `qsl-gemini-pr-reviewer` | `wrangler.qsl-gemini.toml` |
-| `gdei-gemini` | `gdei-gemini-pr-reviewer` | `wrangler.gdei-gemini.toml` |
-| `pigbibi-gemini` | `pigbibi-gemini-pr-reviewer` | `wrangler.pigbibi-gemini.toml` |
 
 The deploy command must run through the guard:
 
@@ -39,8 +36,7 @@ Workers Builds once Environments are configured.
 Before merge or production promotion:
 
 1. The change must pass the repository's required checks.
-2. The target Cloudflare account, expected account, GitHub App, and optional
-   Gemini project must match the target-specific configuration.
+2. The target Cloudflare account, expected account, and GitHub App must match the target-specific configuration.
 3. Required secrets must already exist on the target Worker.
 4. The deployment must use `deploy_guard.mjs` without `--allow-bootstrap`.
 
@@ -64,7 +60,7 @@ setup and is not a normal deployment path.
   boundary. Do not reuse credentials across QSL, Gdei, and Pigbibi.
 - Store `GITHUB_WEBHOOK_SECRET`, `GITHUB_APP_PRIVATE_KEY`, provider API keys,
   and service-account JSON only as Cloudflare Worker secrets.
-- Gemini Agent Platform service accounts must belong to the configured project
+- (Retired) Gemini Agent Platform service accounts, if a Gemini target is ever restored, must belong to the configured project
   and have only the permissions required to invoke the selected model.
 - Prefer short-lived workload identity when Cloudflare can provide an auditable,
   narrowly scoped federation path. Until then, a service-account key is an
