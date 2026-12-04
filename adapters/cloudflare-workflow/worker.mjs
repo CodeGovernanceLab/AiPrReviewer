@@ -202,12 +202,17 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
           incrementalDiffText: i === 0 ? reviewContext.incrementalDiffText : '',
         });
         try {
+          const crossReview = requiredProviderCountForReview({
+            allFiles: reviewContext.allReviewableFiles,
+            diffText: batch.diffText,
+          }) > 1;
           return await executeReviewWithFallback({
             env: this.env,
             messages,
             repo: `${owner}/${repo}`,
             prNumber,
             headSha,
+            crossReview,
           });
         } catch (error) {
           if (isNonRetryableProviderError(error)) {
