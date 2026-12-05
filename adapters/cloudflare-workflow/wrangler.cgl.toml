@@ -1,0 +1,17 @@
+name = "cgl-pr-reviewer"
+main = "worker.mjs"
+compatibility_date = "2026-01-01"
+
+[vars]
+AI_REVIEW_PROVIDER = "deepseek"
+AI_REVIEW_PROVIDER_ROLE = "fallback"
+DEEPSEEK_MODEL = "deepseek-flash"
+REVIEWER_LOGIN = "cgl-ai-reviewer[bot]"
+FALLBACK_GRACE_MINUTES = "10"
+REVIEW_MENTION_HANDLE = "@cgl-ai-reviewer review"
+TRUSTED_REVIEWERS_JSON = '{"cgl-opencode-reviewer[bot]":["opencode"]}'
+
+[[workflows]]
+name = "cgl-pr-review-workflow"
+binding = "PR_REVIEW_WORKFLOW"
+class_name = "PrReviewWorkflow"
