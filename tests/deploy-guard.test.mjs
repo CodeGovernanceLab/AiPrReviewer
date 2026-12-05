@@ -109,6 +109,7 @@ test('OpenCode primary targets require their own App ID and OpenCode key', () =>
     ['qsl-opencode', 'QSL_OPENCODE_GITHUB_APP_ID', 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_QSL_OPENCODE', 'qsl-opencode-pr-reviewer', 'wrangler.qsl-opencode.toml'],
     ['gdei-opencode', 'GDEI_OPENCODE_GITHUB_APP_ID', 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_GDEI_OPENCODE', 'gdei-opencode-pr-reviewer', 'wrangler.gdei-opencode.toml'],
     ['pigbibi-opencode', 'PIGBIBI_OPENCODE_GITHUB_APP_ID', 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_PIGBIBI_OPENCODE', 'pigbibi-opencode-pr-reviewer', 'wrangler.pigbibi-opencode.toml'],
+    ['cgl-opencode', 'CGL_OPENCODE_GITHUB_APP_ID', 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_CGL_OPENCODE', 'cgl-opencode-pr-reviewer', 'wrangler.cgl-opencode.toml'],
   ];
 
   for (const [target, appIdEnv, accountEnv, worker, config] of targets) {
@@ -138,7 +139,7 @@ test('OpenCode primary targets require their own App ID and OpenCode key', () =>
 });
 
 test('OpenCode configs are primary and DeepSeek configs are fallback', async () => {
-  for (const org of ['qsl', 'gdei', 'pigbibi']) {
+  for (const org of ['qsl', 'gdei', 'pigbibi', 'cgl']) {
     const opencode = readFileSync(
       new URL(`../adapters/cloudflare-workflow/wrangler.${org}-opencode.toml`, import.meta.url),
       'utf8'
