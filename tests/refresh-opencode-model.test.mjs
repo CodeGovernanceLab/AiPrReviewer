@@ -9,18 +9,24 @@ import {
   updateWranglerOpenCodeModel,
 } from '../scripts/refresh-opencode-model.mjs';
 
-test('selectLatestOpenCodeGlmModel picks highest bare flagship GLM and ignores flash/deepseek', () => {
+test('selectLatestOpenCodeGlmModel picks highest bare flagship GLM and ignores flash/deepseek and low-allowance models', () => {
   const latest = selectLatestOpenCodeGlmModel([
-    'opencode-go/deepseek-v4',
-    'opencode-go/glm-5.2',
-    'opencode-go/glm-5.3-flash',
-    'opencode-go/glm-5.3',
-    'opencode-go/glm-5.4',
-    'glm-5.1',
+    { id: 'deepseek-v4', go: { monthly_usage: { go: 100 } } },
+    { id: 'glm-5.2', go: { monthly_usage: { go: 200 } } },
+    { id: 'glm-5.3-flash', go: { monthly_usage: { go: 60 } } },
+    { id: 'glm-5.3', go: { monthly_usage: { go: 200 } } },
+    { id: 'glm-5.4', go: { monthly_usage: { go: 15 } } },
+    { id: 'glm-5.1', go: { monthly_usage: { go: 200 } } },
   ]);
   assert.equal(latest, 'glm-5.3');
   assert.equal(
-    selectLatestOpenCodeGlmModel(['opencode-go/glm-5.3', 'opencode-go/glm-5.4'], { deferredModels: [] }),
+    selectLatestOpenCodeGlmModel(
+      [
+        { id: 'glm-5.3', go: { monthly_usage: { go: 200 } } },
+        { id: 'glm-5.4', go: { monthly_usage: { go: 15 } } },
+      ],
+      { minMonthlyUsage: 10 }
+    ),
     'glm-5.4'
   );
 });
