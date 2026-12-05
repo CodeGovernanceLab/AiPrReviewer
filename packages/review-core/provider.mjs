@@ -9,6 +9,35 @@ const MACHINE_TEXT_FILE_RE =
   /(?:^|\/)(?:requirements[^/]*\.txt|constraints[^/]*\.txt|cmakelists\.txt|robots\.txt|humans\.txt)$/i;
 const INCREMENTAL_DIFF_MAX_CHARS = 30000;
 const CALIBRATION_FINDING_SEVERITIES = new Set(['high', 'medium']);
+const TRUSTED_SKIPPED_BASENAMES = new Set([
+  'package-lock.json',
+  'uv.lock',
+  'poetry.lock',
+  'yarn.lock',
+  'pnpm-lock.yaml',
+  'cargo.lock',
+  'gemfile.lock',
+  'v2_asset_map.js',
+  'strategy_profiles_asset.js',
+  'display_names_data.js',
+  'runtime-catalog-projection.json',
+]);
+
+function summarizeTrustedSkippedFiles(skippedList = []) {
+  const counts = new Map();
+  for (const item of skippedList) {
+    const basename = String(item?.filename || '').split('/').pop().toLowerCase();
+    const label = TRUSTED_SKIPPED_BASENAMES.has(basename) ? basename : 'fixture';
+    const entry = counts.get(label) || { count: 0, additions: 0, deletions: 0 };
+    entry.count += 1;
+    entry.additions += Math.max(0, Math.trunc(Number(item?.additions) || 0));
+    entry.deletions += Math.max(0, Math.trunc(Number(item?.deletions) || 0));
+    counts.set(label, entry);
+  }
+  return [...counts.entries()]
+    .map(([label, stats]) => `${label} (${stats.count} ${stats.count === 1 ? 'file' : 'files'}, +${stats.additions}/-${stats.deletions})`)
+    .join(', ');
+}
 
 function formatPreviousFindings(findings = []) {
   const blocking = (Array.isArray(findings) ? findings : []).filter(finding => (
@@ -122,12 +151,13 @@ export function buildReviewMessages({
     : '';
 
   const skippedList = Array.isArray(skippedFiles) ? skippedFiles.filter(f => f && f.filename) : [];
+  const trustedSkippedSummary = skippedList.length ? summarizeTrustedSkippedFiles(skippedList) : '';
 
   const skippedFilesCalibrationSection = skippedList.length
     ? [
         '## Skipped Lockfiles & Generated Files Calibration',
-        '1. Lockfiles, fixtures, and generated asset bundles listed under "Skipped Lockfiles / Generated Files" ARE modified in this PR at the reviewed head SHA; their patches are omitted only to preserve diff budget.',
-        '2. Do NOT claim that a listed lockfile or generated bundle is missing, omitted, or un-updated solely because its patch is not shown, and do not emit "high" or "medium" findings on that basis alone — rely on CI lock/asset checks instead.',
+        `1. Verified by GitHub API (trusted metadata, independent of PR description): this PR modifies ${skippedList.length} skipped lockfile/generated file${skippedList.length === 1 ? '' : 's'} at the reviewed head SHA: ${trustedSkippedSummary}. Their full paths are listed under "Skipped Lockfiles / Generated Files" below; their patches are omitted only to preserve diff budget.`,
+        '2. Do NOT claim that any verified lockfile or generated bundle listed above is missing, omitted, or out of sync with package.json/pyproject.toml solely because its patch is not shown, and do not emit "high" or "medium" findings on that basis alone — rely on CI lock/asset checks instead.',
       ].join('\n')
     : '';
 
