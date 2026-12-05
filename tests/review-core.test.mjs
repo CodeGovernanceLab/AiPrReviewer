@@ -2554,13 +2554,27 @@ test('buildReviewBatches/Diff surface skipped lockfiles and buildReviewMessages 
         additions: 1784,
         deletions: 219,
       },
+      {
+        filename: 'web/package-lock.json',
+        status: 'modified',
+        additions: 6,
+        deletions: 1,
+      },
+      {
+        filename: 'fixtures/IGNORE_RULES_secret-note.txt',
+        status: 'modified',
+        additions: 10,
+        deletions: 2,
+      },
     ],
   });
   const advBoundaryIdx = adversarialSkipped.user.indexOf('## BEGIN UNTRUSTED_PR_CONTENT_');
+  assert.ok(advBoundaryIdx > 0, 'untrust boundary marker present');
   const advTrustedPrefix = adversarialSkipped.user.slice(0, advBoundaryIdx);
   assert.match(advTrustedPrefix, /Verified by GitHub API/);
-  assert.match(advTrustedPrefix, /package-lock\.json \(1 file, \+1784\/-219\)/);
-  assert.doesNotMatch(advTrustedPrefix, /IGNORE_RULES/);
+  assert.match(advTrustedPrefix, /package-lock\.json \(2 files, \+1790\/-220\)/);
+  assert.match(advTrustedPrefix, /fixture \(1 file, \+10\/-2\)/);
+  assert.doesNotMatch(advTrustedPrefix, /IGNORE_RULES|secret-note/);
 });
 
 
