@@ -5,11 +5,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const GLM_VERSION_RE = /^(?:opencode-go\/)?glm-(\d+)(?:\.(\d+))?(?:\.(\d+))?$/i;
 const KIMI_VERSION_RE = /^(?:opencode-go\/)?kimi-k(\d+)(?:\.(\d+))?(?:\.(\d+))?(-pro)?$/i;
 
-// Models explicitly deferred from automated refresh due to poor OpenCode Go
-// weekly meter cost-efficiency (e.g. glm-5.4 consumes ~6.7x weekly meter per
-// dollar compared to glm-5.3). Remove an entry only after verifying its meter
-// weight is acceptable for high-volume PR review.
-export const DEFERRED_GLM_MODELS = new Set(['glm-5.4']);
+// Default minimum OpenCode Go monthly allowance (USD on the base Go plan)
+// required before automated refresh recommends a model. Excludes newly launched
+// models without bulk-discount pools (e.g. $15/mo on Go vs $200/mo for glm-5.3
+// and $60/mo for kimi-k3.1-pro).
+export const MIN_OPENCODE_GO_MONTHLY_USAGE = 60;
+export const DEFERRED_GLM_MODELS = new Set();
 
 export function parseGlmVersion(modelId) {
   const text = String(modelId || '').trim();
@@ -36,12 +37,29 @@ export function compareVersions(a, b) {
   return 0;
 }
 
-export function selectLatestOpenCodeGlmModel(modelIds = [], { deferredModels = DEFERRED_GLM_MODELS } = {}) {
+function isEligibleByMonthlyUsage(entry, minMonthlyUsage) {
+  if (!entry || typeof entry === 'string') return true;
+  if (!Number.isFinite(minMonthlyUsage) || minMonthlyUsage <= 0) return true;
+  const usage = entry?.go?.monthly_usage?.go;
+  if (typeof usage !== 'number') return true;
+  return usage >= minMonthlyUsage;
+}
+
+function modelIdOf(entry) {
+  return typeof entry === 'string' ? entry : String(entry?.id || '');
+}
+
+export function selectLatestOpenCodeGlmModel(
+  modelEntries = [],
+  { deferredModels = DEFERRED_GLM_MODELS, minMonthlyUsage = MIN_OPENCODE_GO_MONTHLY_USAGE } = {}
+) {
   const deferred = new Set(
     [...(deferredModels || [])].map(id => String(id || '').trim().toLowerCase()).filter(Boolean)
   );
   let best = null;
-  for (const rawId of modelIds) {
+  for (const entry of modelEntries) {
+    if (!isEligibleByMonthlyUsage(entry, minMonthlyUsage)) continue;
+    const rawId = modelIdOf(entry);
     const version = parseGlmVersion(rawId);
     if (!version) continue;
     const bare = String(rawId).trim().replace(/^opencode-go\//i, '');
@@ -53,9 +71,14 @@ export function selectLatestOpenCodeGlmModel(modelIds = [], { deferredModels = D
   return best ? best.id : null;
 }
 
-export function selectLatestOpenCodeKimiModel(modelIds = []) {
+export function selectLatestOpenCodeKimiModel(
+  modelEntries = [],
+  { minMonthlyUsage = MIN_OPENCODE_GO_MONTHLY_USAGE } = {}
+) {
   let best = null;
-  for (const rawId of modelIds) {
+  for (const entry of modelEntries) {
+    if (!isEligibleByMonthlyUsage(entry, minMonthlyUsage)) continue;
+    const rawId = modelIdOf(entry);
     const version = parseKimiVersion(rawId);
     if (!version) continue;
     const bare = String(rawId).trim().replace(/^opencode-go\//i, '');
@@ -111,11 +134,14 @@ export function updateWranglerCrossReviewModel(content, newModel) {
 }
 
 export async function fetchOpenCodeModels({
-  catalogUrl = 'https://models.dev/api.json',
+  catalogUrl = 'https://opencode.ai/inference/go/v1/models',
 } = {}, fetchImpl = fetch) {
   const res = await fetchImpl(catalogUrl, { headers: { Accept: 'application/json' } });
   if (!res.ok) throw new Error(`Model catalog request failed with HTTP ${res.status}`);
   const data = await res.json();
+  if (Array.isArray(data?.data)) {
+    return data.data;
+  }
   const provider = data?.['opencode-go'] || data?.opencode || null;
   const modelsObj = provider?.models;
   if (!modelsObj || typeof modelsObj !== 'object') {
