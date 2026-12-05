@@ -5,6 +5,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const GLM_VERSION_RE = /^(?:opencode-go\/)?glm-(\d+)(?:\.(\d+))?(?:\.(\d+))?$/i;
 const KIMI_VERSION_RE = /^(?:opencode-go\/)?kimi-k(\d+)(?:\.(\d+))?(?:\.(\d+))?(-pro)?$/i;
 
+// Models explicitly deferred from automated refresh due to poor OpenCode Go
+// weekly meter cost-efficiency (e.g. glm-5.4 consumes ~6.7x weekly meter per
+// dollar compared to glm-5.3). Remove an entry only after verifying its meter
+// weight is acceptable for high-volume PR review.
+export const DEFERRED_GLM_MODELS = new Set(['glm-5.4']);
+
 export function parseGlmVersion(modelId) {
   const text = String(modelId || '').trim();
   if (!text || /deepseek/i.test(text) || /flash|lite|mini|preview|beta|free/i.test(text)) return null;
@@ -30,12 +36,16 @@ export function compareVersions(a, b) {
   return 0;
 }
 
-export function selectLatestOpenCodeGlmModel(modelIds = []) {
+export function selectLatestOpenCodeGlmModel(modelIds = [], { deferredModels = DEFERRED_GLM_MODELS } = {}) {
+  const deferred = new Set(
+    [...(deferredModels || [])].map(id => String(id || '').trim().toLowerCase()).filter(Boolean)
+  );
   let best = null;
   for (const rawId of modelIds) {
     const version = parseGlmVersion(rawId);
     if (!version) continue;
     const bare = String(rawId).trim().replace(/^opencode-go\//i, '');
+    if (deferred.has(bare.toLowerCase())) continue;
     if (!best || compareVersions(version, best.version) > 0) {
       best = { id: bare, version };
     }

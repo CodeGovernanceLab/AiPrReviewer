@@ -10,8 +10,13 @@ export const QUOTA_PATTERN = /\b(?:usage\s+limit|rate\s*limit|quota\s+(?:exceede
 
 const SKIP_DIFF_PATH = /(?:^|\/)(?:package-lock\.json|uv\.lock|poetry\.lock|yarn\.lock|pnpm-lock\.yaml|cargo\.lock|gemfile\.lock)$|(?:^|\/)fixtures(?:\/|$)/i;
 const GENERATED_ASSET_PATH = /(?:^|\/)(?:v2_asset_map\.js|strategy_profiles_asset\.js|display_names_data\.js|runtime-catalog-projection\.json)$/i;
-const ROUTINE_BRANCH_RE = /^(?:chore\/bump-|docs\/)/i;
+const ROUTINE_BRANCH_RE = /^(?:chore\/bump-|docs\/|dependabot\/)/i;
 const DOC_ONLY_PATH_RE = /\.(?:md|txt|rst)$/i;
+const AUTOMATED_BOT_LOGINS = new Set([
+  'dependabot[bot]',
+  'renovate[bot]',
+  'github-actions[bot]',
+]);
 
 function extractMarkerPayload(body, marker) {
   const idx = body.indexOf(marker);
@@ -128,27 +133,67 @@ export function selectIncrementalReview({ previousReview, compare, headSha = '' 
   if (String(compare?.status || '').trim().toLowerCase() !== 'ahead') return null;
   const incrementalDiffText = String(compare?.diffText || '').trim();
   if (!incrementalDiffText) return null;
+  const changedFiles = Array.isArray(compare?.changedFiles)
+    ? [...new Set(compare.changedFiles.map(file => String(file || '').trim()).filter(Boolean))]
+    : [];
   return {
     previousReview: {
       headSha: previousReview.headSha,
       findings: Array.isArray(previousReview.findings) ? previousReview.findings : [],
     },
     incrementalDiffText,
+    changedFiles,
   };
 }
 
+// Restricts re-review batches to files touched since the prior reviewed head
+// plus any files cited in previous high/medium findings. Falls back to the full
+// file list when incremental file metadata is unavailable or matches nothing.
+export function selectFilesForIncrementalReview(files = [], incremental = null) {
+  if (!Array.isArray(files) || !files.length) {
+    return { files: [], incrementalOnly: false };
+  }
+  const changedFiles = Array.isArray(incremental?.changedFiles) ? incremental.changedFiles : [];
+  if (!incremental || !changedFiles.length) {
+    return { files, incrementalOnly: false };
+  }
+  const targetPaths = new Set(changedFiles.map(path => String(path || '').trim()).filter(Boolean));
+  const priorFindings = Array.isArray(incremental?.previousReview?.findings)
+    ? incremental.previousReview.findings
+    : [];
+  for (const finding of priorFindings) {
+    const sev = String(finding?.severity || '').trim().toLowerCase();
+    const file = String(finding?.file || '').trim();
+    if ((sev === 'high' || sev === 'medium') && file && file !== 'general') {
+      targetPaths.add(file);
+    }
+  }
+  const filtered = files.filter(file => {
+    const filename = String(file?.filename || '').trim();
+    const previous = String(file?.previous_filename || '').trim();
+    return (filename && targetPaths.has(filename)) || (previous && targetPaths.has(previous));
+  });
+  if (!filtered.length) {
+    return { files, incrementalOnly: false };
+  }
+  return { files: filtered, incrementalOnly: true };
+}
+
 function compareFilesToDiff(files, onlyPaths = null) {
-  if (!Array.isArray(files)) return '';
-  return files.flatMap(file => {
+  if (!Array.isArray(files)) return { diffText: '', changedFiles: [] };
+  const changedFiles = [];
+  const sections = files.flatMap(file => {
     const filename = String(file?.filename || '').trim();
     if (!filename) return [];
     // Keep only files this pull request changes; base-branch changes merged into
     // the PR branch since the earlier head are not the author's work.
     if (onlyPaths && !onlyPaths.has(filename)) return [];
+    changedFiles.push(filename);
     const previous = String(file?.previous_filename || filename).trim();
     const patch = typeof file?.patch === 'string' ? file.patch : '';
     return [`diff --git a/${previous} b/${filename}\n--- a/${previous}\n+++ b/${filename}\n${patch}`];
-  }).join('\n');
+  });
+  return { diffText: sections.join('\n'), changedFiles };
 }
 
 // GitHub compare API reader. Network failures are the caller's cue to fall
@@ -160,7 +205,7 @@ export async function fetchCompareDiff(
   const baseSha = String(base || '').trim();
   const headSha = String(head || '').trim();
   if (!owner || !repo || !COMPARE_SHA_RE.test(baseSha) || !COMPARE_SHA_RE.test(headSha)) {
-    return { status: 'invalid', diffText: '' };
+    return { status: 'invalid', diffText: '', changedFiles: [] };
   }
   const res = await fetchImpl(
     `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/compare/${baseSha}...${headSha}`,
@@ -185,11 +230,13 @@ export async function fetchCompareDiff(
   }
   const data = await res.json();
   const status = String(data?.status || '').trim();
+  const compared = status === 'ahead'
+    ? compareFilesToDiff(data?.files, onlyPaths ? new Set(onlyPaths) : null)
+    : { diffText: '', changedFiles: [] };
   return {
     status,
-    diffText: status === 'ahead'
-      ? compareFilesToDiff(data?.files, onlyPaths ? new Set(onlyPaths) : null)
-      : '',
+    diffText: compared.diffText,
+    changedFiles: compared.changedFiles,
   };
 }
 
@@ -445,9 +492,20 @@ export function detectActiveSubscriptionProviders(comments = [], headSha = '', {
 
 export function isLowRiskRoutinePr({ headRef = '', title = '', files = [] } = {}) {
   if (ROUTINE_BRANCH_RE.test(headRef)) return true;
-  if (/^chore\(governance\):\s*bump/i.test(title)) return true;
+  if (/^chore\((?:governance|deps)\):\s*(?:bump|pin|sync)\b/i.test(title)) return true;
   if (files.length > 0 && files.every(f => DOC_ONLY_PATH_RE.test(f.filename || ''))) return true;
   return false;
+}
+
+export function isLowRiskAutomatedPr({ pr = {}, files = [], requiredProviders = 1 } = {}) {
+  if (requiredProviders > 1) return false;
+  const author = String(pr?.user?.login || '').trim().toLowerCase();
+  if (AUTOMATED_BOT_LOGINS.has(author)) return true;
+  return isLowRiskRoutinePr({
+    headRef: pr?.head?.ref || '',
+    title: pr?.title || '',
+    files,
+  });
 }
 
 export function extractReferencedPaths(files, maxPaths = 3) {
@@ -644,6 +702,7 @@ export function planPullRequestWebhook({ eventName, payload, mentionHandle, fall
     return {
       action: 'dispatch',
       source: 'pull_request',
+      eventAction: payload?.action || '',
       owner,
       repo,
       installationId,

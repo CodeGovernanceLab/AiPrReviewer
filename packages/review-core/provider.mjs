@@ -99,6 +99,7 @@ export function buildReviewMessages({
   skippedFiles = [],
   previousReview = null,
   incrementalDiffText = '',
+  lightweight = false,
 }) {
   const highRiskPaths = detectHighRiskSecurityPaths({ allFiles, diffText });
   const docOnly = isDocOnlyChange({ allFiles, diffText });
@@ -130,7 +131,7 @@ export function buildReviewMessages({
       ].join('\n')
     : '';
 
-  const architectureChecklistSection = docOnly
+  const architectureChecklistSection = (docOnly || lightweight)
     ? ''
     : [
         '## Architecture & Maintainability Checklist',
@@ -321,7 +322,9 @@ function assertOpenCodeModel(model) {
 }
 
 export async function buildOpenCodeSessionId({ repo, prNumber, headSha }) {
-  const material = `${String(repo || '').toLowerCase()}|${prNumber ?? ''}|${headSha || ''}`;
+  const hasPrNumber = prNumber !== null && prNumber !== undefined && String(prNumber).trim() !== '';
+  const scope = hasPrNumber ? String(prNumber).trim() : (headSha || '');
+  const material = `${String(repo || '').toLowerCase()}|${scope}`;
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(material));
   const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
   return `ses_${hex.slice(0, 24)}`;

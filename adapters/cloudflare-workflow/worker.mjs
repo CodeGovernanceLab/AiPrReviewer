@@ -17,6 +17,8 @@ import {
   trustedReviewerLogins,
   fetchCompareDiff,
   selectIncrementalReview,
+  selectFilesForIncrementalReview,
+  isLowRiskAutomatedPr,
 } from '../../packages/review-core/policy.mjs';
 import {
   buildReviewMessages,
@@ -29,9 +31,11 @@ import {
 import {
   enabledSubscriptionProviders,
   fallbackGraceMinutesFromEnv,
+  flagEnabled,
   flagsFromEnv,
   normalizeApiReviewerRole,
   planApiReviewer,
+  syncDebounceSecondsFromEnv,
 } from '../../packages/review-core/route.mjs';
 import { formatReceiptComment } from '../../packages/review-core/receipt.mjs';
 
@@ -89,6 +93,15 @@ async function checkReviewQuorum({
     };
   }
 
+  const lowRiskAutomated = isLowRiskAutomatedPr({
+    pr: ctx.pr,
+    files: ctx.files,
+    requiredProviders,
+  });
+  if (lowRiskAutomated && !forceProvider && flagEnabled(env.SKIP_LOW_RISK_BOT_PRS, false)) {
+    return { skip: true, reason: 'low_risk_automated_pr' };
+  }
+
   // Re-review converges only on an ancestor previous head; rebases/force
   // pushes and compare failures fall back to a normal full review.
   let incremental = null;
@@ -108,9 +121,11 @@ async function checkReviewQuorum({
     }
   }
 
-  const { batches, allReviewableFiles, skippedFiles, truncated } = buildReviewBatches(ctx.files);
+  const allPrFiles = reviewPathsFromFiles(ctx.files);
+  const { files: filesToReview } = selectFilesForIncrementalReview(ctx.files, incremental);
+  const { batches, allReviewableFiles, skippedFiles, truncated } = buildReviewBatches(filesToReview);
   if (!batches.length) return { skip: true, reason: 'empty_diff' };
-  const refPaths = extractReferencedPaths(ctx.files, 3);
+  const refPaths = lowRiskAutomated ? [] : extractReferencedPaths(filesToReview, 3);
   const relatedFiles = [];
   for (const relPath of refPaths) {
     const content = await fetchRepoFile(
@@ -130,9 +145,10 @@ async function checkReviewQuorum({
     agentsMd: ctx.agentsMd || '',
     relatedFiles,
     batches,
-    allReviewableFiles,
+    allReviewableFiles: allPrFiles.length ? allPrFiles : allReviewableFiles,
     skippedFiles,
     truncated,
+    lightweight: lowRiskAutomated,
     previousReview: incremental?.previousReview || null,
     incrementalDiffText: incremental?.incrementalDiffText || '',
     existingProviders,
@@ -148,13 +164,23 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
       prNumber,
       installationId,
       headSha,
+      eventAction = '',
       forceProvider = false,
       allowDraft = false,
     } = event.payload;
     const provider = String(this.env.AI_REVIEW_PROVIDER || 'deepseek').trim().toLowerCase();
     const providerRole = normalizeApiReviewerRole(this.env.AI_REVIEW_PROVIDER_ROLE || 'primary');
     const graceMinutes = fallbackGraceMinutesFromEnv(this.env);
+    const syncDebounceSeconds = syncDebounceSecondsFromEnv(this.env);
     const enabledSubscriptions = enabledSubscriptionProviders(flagsFromEnv(this.env));
+    if (
+      eventAction === 'synchronize'
+      && !forceProvider
+      && providerRole !== 'fallback'
+      && syncDebounceSeconds > 0
+    ) {
+      await step.sleep('debounce-synchronize', `${syncDebounceSeconds} seconds`);
+    }
     const contextFor = waitedForFallback => ({
       env: this.env,
       owner,
@@ -203,6 +229,7 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
           skippedFiles: reviewContext.skippedFiles || [],
           previousReview: i === 0 ? reviewContext.previousReview : null,
           incrementalDiffText: i === 0 ? reviewContext.incrementalDiffText : '',
+          lightweight: Boolean(reviewContext.lightweight),
         });
         try {
           const crossReview = requiredProviderCountForReview({
@@ -297,7 +324,17 @@ export default {
     try {
       await env.PR_REVIEW_WORKFLOW.create({
         id: instanceId,
-        params: { owner, repo, prNumber, installationId, headSha, immediate, forceProvider, allowDraft },
+        params: {
+          owner,
+          repo,
+          prNumber,
+          installationId,
+          headSha,
+          eventAction: plan.eventAction || '',
+          immediate,
+          forceProvider,
+          allowDraft,
+        },
       });
     } catch (error) {
       if (/already exists/i.test(String(error?.message || ''))) {
