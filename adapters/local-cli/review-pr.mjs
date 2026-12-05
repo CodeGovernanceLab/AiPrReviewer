@@ -17,6 +17,8 @@ import {
   trustedReviewerLogins,
   fetchCompareDiff,
   selectIncrementalReview,
+  selectFilesForIncrementalReview,
+  isLowRiskAutomatedPr,
 } from '../../packages/review-core/policy.mjs';
 import {
   buildReviewMessages,
@@ -205,22 +207,6 @@ async function main() {
     return;
   }
 
-  const { diffText, truncated, includedFiles, skippedFiles } = buildReviewDiff(ctx.files);
-  const refPaths = extractReferencedPaths(ctx.files, 3);
-  const relatedFiles = [];
-  for (const relPath of refPaths) {
-    const content = await fetchRepoFile(
-      owner,
-      repo,
-      relPath,
-      headSha,
-      token,
-      fetch,
-      { allowUnavailableContent: true }
-    );
-    if (content) relatedFiles.push({ path: relPath, content });
-  }
-
   let incremental = null;
   const previousReview = findPreviousReview(ctx.comments, { headSha, trustedLogins });
   if (previousReview) {
@@ -239,16 +225,39 @@ async function main() {
     }
   }
 
+  const lowRiskAutomated = isLowRiskAutomatedPr({
+    pr: ctx.pr,
+    files: ctx.files,
+    requiredProviders,
+  });
+  const { files: filesToReview } = selectFilesForIncrementalReview(ctx.files, incremental);
+  const { diffText, truncated, includedFiles, skippedFiles } = buildReviewDiff(filesToReview);
+  const refPaths = lowRiskAutomated ? [] : extractReferencedPaths(filesToReview, 3);
+  const relatedFiles = [];
+  for (const relPath of refPaths) {
+    const content = await fetchRepoFile(
+      owner,
+      repo,
+      relPath,
+      headSha,
+      token,
+      fetch,
+      { allowUnavailableContent: true }
+    );
+    if (content) relatedFiles.push({ path: relPath, content });
+  }
+
   const messages = buildReviewMessages({
     pr: ctx.pr,
     diffText,
     truncated,
     agentsMd: ctx.agentsMd,
     relatedFiles,
-    allFiles: includedFiles,
+    allFiles: reviewPathsFromFiles(ctx.files).length ? reviewPathsFromFiles(ctx.files) : includedFiles,
     skippedFiles,
     previousReview: incremental?.previousReview || null,
     incrementalDiffText: incremental?.incrementalDiffText || '',
+    lightweight: lowRiskAutomated,
   });
 
   const result = await executeReviewWithFallback({

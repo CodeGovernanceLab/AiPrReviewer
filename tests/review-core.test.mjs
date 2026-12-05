@@ -28,6 +28,8 @@ import {
   trustedReviewerLogins,
   fetchCompareDiff,
   selectIncrementalReview,
+  selectFilesForIncrementalReview,
+  isLowRiskAutomatedPr,
 } from '../packages/review-core/policy.mjs';
 import {
   isDocOnlyChange,
@@ -47,7 +49,9 @@ import {
 import { formatReceiptComment } from '../packages/review-core/receipt.mjs';
 import {
   DEFAULT_FALLBACK_GRACE_MINUTES,
+  DEFAULT_SYNC_DEBOUNCE_SECONDS,
   fallbackGraceMinutesFromEnv,
+  syncDebounceSecondsFromEnv,
   flagEnabled,
   flagsFromEnv,
   normalizeApiReviewerRole,
@@ -1774,7 +1778,7 @@ test('opencode requires a model, rejects DeepSeek names, and sends stable sessio
   assert.equal(calls[0].url, 'https://opencode.ai/inference/go/openai/v1/chat/completions');
   assert.equal(calls[0].options.headers['User-Agent'], 'pr-reviewer/1.0');
   const expectedSession = `ses_${(await import('node:crypto')).createHash('sha256')
-    .update(`org/repo|42|${head}`).digest('hex').slice(0, 24)}`;
+    .update('org/repo|42').digest('hex').slice(0, 24)}`;
   assert.equal(calls[0].options.headers['x-opencode-session'], expectedSession);
   assert.match(calls[0].options.headers['x-opencode-session'], /^ses_[0-9a-f]{24}$/);
   assert.equal(JSON.parse(calls[0].options.body).model, 'opencode/gpt-5-codex');
@@ -1790,8 +1794,12 @@ test('opencode requires a model, rejects DeepSeek names, and sends stable sessio
   assert.equal(repeated.summary, 'OpenCode OK');
   assert.equal(calls[1].options.headers['x-opencode-session'], expectedSession);
 
-  const otherHead = await buildOpenCodeSessionId({ repo: 'Org/Repo', prNumber: 42, headSha: 'b'.repeat(40) });
-  assert.notEqual(otherHead, expectedSession);
+  // Different headSha on the same PR reuses the PR-level session for cache affinity.
+  const otherHeadSamePr = await buildOpenCodeSessionId({ repo: 'Org/Repo', prNumber: 42, headSha: 'b'.repeat(40) });
+  assert.equal(otherHeadSamePr, expectedSession);
+  // Different PR gets a distinct session.
+  const otherPr = await buildOpenCodeSessionId({ repo: 'Org/Repo', prNumber: 43, headSha: head });
+  assert.notEqual(otherPr, expectedSession);
 
   await assert.rejects(
     () => executeReviewWithFallback({
@@ -2286,6 +2294,7 @@ test('incremental review falls back to a full review unless compare status is ah
   assert.deepEqual(selectIncrementalReview({ previousReview, compare: ahead, headSha }), {
     previousReview,
     incrementalDiffText: ahead.diffText,
+    changedFiles: [],
   });
   for (const status of ['behind', 'diverged', 'identical', '']) {
     assert.equal(
@@ -2645,4 +2654,78 @@ test('buildReviewBatches lists an oversized deleted file without marking coverag
 test('buildReviewBatches still truncates an oversized modified file', () => {
   const files = [{ filename: 'src/big.mjs', status: 'modified', additions: 900, deletions: 0, patch: ('+' + 'x'.repeat(200) + '\n').repeat(900) }];
   assert.equal(buildReviewBatches(files, { maxChars: 20000 }).truncated, true);
+});
+
+test('syncDebounceSecondsFromEnv and planPullRequestWebhook propagate synchronize action', () => {
+  assert.equal(syncDebounceSecondsFromEnv({}), DEFAULT_SYNC_DEBOUNCE_SECONDS);
+  assert.equal(syncDebounceSecondsFromEnv({ SYNC_DEBOUNCE_SECONDS: '0' }), 0);
+  assert.equal(syncDebounceSecondsFromEnv({ SYNC_DEBOUNCE_SECONDS: '90' }), 90);
+  assert.throws(() => syncDebounceSecondsFromEnv({ SYNC_DEBOUNCE_SECONDS: '-5' }), /Invalid sync debounce seconds/);
+
+  const syncPlan = planPullRequestWebhook({
+    eventName: 'pull_request',
+    payload: {
+      action: 'synchronize',
+      installation: { id: 1 },
+      repository: { owner: { login: 'Org' }, name: 'Repo' },
+      pull_request: { number: 7, draft: false, head: { sha: 'a'.repeat(40), ref: 'feat/y' }, title: 'feat: y' },
+    },
+  });
+  assert.equal(syncPlan.action, 'dispatch');
+  assert.equal(syncPlan.eventAction, 'synchronize');
+});
+
+test('selectFilesForIncrementalReview narrows re-review to changed and previously flagged files', () => {
+  const files = [
+    { filename: 'src/unchanged.mjs', status: 'modified', patch: '+1' },
+    { filename: 'src/fixed.mjs', status: 'modified', patch: '+2' },
+    { filename: 'src/flagged.mjs', status: 'modified', patch: '+3' },
+  ];
+  const incremental = {
+    previousReview: {
+      headSha: 'b'.repeat(40),
+      findings: [
+        { severity: 'high', file: 'src/flagged.mjs', message: 'must fix' },
+        { severity: 'low', file: 'src/unchanged.mjs', message: 'nit' },
+      ],
+    },
+    incrementalDiffText: 'diff --git a/src/fixed.mjs b/src/fixed.mjs\n+2',
+    changedFiles: ['src/fixed.mjs'],
+  };
+  const narrowed = selectFilesForIncrementalReview(files, incremental);
+  assert.equal(narrowed.incrementalOnly, true);
+  assert.deepEqual(narrowed.files.map(f => f.filename), ['src/fixed.mjs', 'src/flagged.mjs']);
+
+  const fallback = selectFilesForIncrementalReview(files, null);
+  assert.equal(fallback.incrementalOnly, false);
+  assert.equal(fallback.files.length, 3);
+});
+
+test('isLowRiskAutomatedPr detects low-risk bots/chores while preserving high-risk quorum and lightweight prompts', () => {
+  assert.equal(isLowRiskAutomatedPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore: bump foo', head: { ref: 'dependabot/npm/foo' } },
+    files: [{ filename: 'package.json' }],
+    requiredProviders: 1,
+  }), true);
+  assert.equal(isLowRiskAutomatedPr({
+    pr: { user: { login: 'maintainer' }, title: 'chore(governance): pin PrGovernance to abc1234', head: { ref: 'chore/pin' } },
+    files: [{ filename: 'governance/pin.json' }],
+    requiredProviders: 1,
+  }), true);
+  // High-risk paths (requiredProviders > 1) are never downgraded even for bots.
+  assert.equal(isLowRiskAutomatedPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore: bump actions', head: { ref: 'dependabot/github_actions' } },
+    files: [{ filename: '.github/workflows/ci.yml' }],
+    requiredProviders: 2,
+  }), false);
+
+  const lightweightMsg = buildReviewMessages({
+    pr: { number: 8, title: 'chore(deps): bump foo', body: '' },
+    diffText: '### package.json\n+1',
+    truncated: false,
+    agentsMd: '',
+    allFiles: ['package.json'],
+    lightweight: true,
+  });
+  assert.doesNotMatch(lightweightMsg.user, /## Architecture & Maintainability Checklist/);
 });

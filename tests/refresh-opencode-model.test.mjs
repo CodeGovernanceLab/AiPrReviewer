@@ -15,9 +15,14 @@ test('selectLatestOpenCodeGlmModel picks highest bare flagship GLM and ignores f
     'opencode-go/glm-5.2',
     'opencode-go/glm-5.3-flash',
     'opencode-go/glm-5.3',
+    'opencode-go/glm-5.4',
     'glm-5.1',
   ]);
   assert.equal(latest, 'glm-5.3');
+  assert.equal(
+    selectLatestOpenCodeGlmModel(['opencode-go/glm-5.3', 'opencode-go/glm-5.4'], { deferredModels: [] }),
+    'glm-5.4'
+  );
 });
 
 test('isNewerGlmModel only allows strictly newer versions and refuses downgrades', () => {

@@ -45,5 +45,5 @@ jobs:
             gh issue create \
               --repo "${GITHUB_REPOSITORY}" \
               --title "${TITLE}" \
-              --body "Automated OpenCode Go catalog check detected a newer flagship GLM model: \`${LATEST}\`.\n\nRun \`node scripts/refresh-opencode-model.mjs --write\`, verify \`npm test\`, and open a reviewed PR before promoting per organization."
+              --body "Automated OpenCode Go catalog check detected a newer flagship GLM model: \`${LATEST}\`.\n\n**Cost & quota gate (manual review required; do not auto-promote):** verify OpenCode Go weekly meter weight and cost-efficiency against the current model before promoting. Only after confirming acceptable quota efficiency, run \`node scripts/refresh-opencode-model.mjs --write\`, verify \`npm test\`, and open a reviewed PR before promoting per organization."
           fi

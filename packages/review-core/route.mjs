@@ -6,6 +6,7 @@ const ON = new Set(['1', 'true', 'yes', 'on']);
 const OFF = new Set(['0', 'false', 'no', 'off']);
 
 export const DEFAULT_FALLBACK_GRACE_MINUTES = 10;
+export const DEFAULT_SYNC_DEBOUNCE_SECONDS = 120;
 
 export function flagEnabled(value, fallback = false) {
   if (value == null) return fallback;
@@ -78,6 +79,19 @@ export function parseGraceMinutes(value, fallback = DEFAULT_FALLBACK_GRACE_MINUT
 
 export function fallbackGraceMinutesFromEnv(env = {}, fallback = DEFAULT_FALLBACK_GRACE_MINUTES) {
   return parseGraceMinutes(env.FALLBACK_GRACE_MINUTES, fallback);
+}
+
+export function parseSyncDebounceSeconds(value, fallback = DEFAULT_SYNC_DEBOUNCE_SECONDS) {
+  if (value == null || String(value).trim() === '') return fallback;
+  const seconds = Number(value);
+  if (!Number.isFinite(seconds) || seconds < 0) {
+    throw new Error(`Invalid sync debounce seconds: ${value}`);
+  }
+  return Math.trunc(seconds);
+}
+
+export function syncDebounceSecondsFromEnv(env = {}, fallback = DEFAULT_SYNC_DEBOUNCE_SECONDS) {
+  return parseSyncDebounceSeconds(env.SYNC_DEBOUNCE_SECONDS, fallback);
 }
 
 function normalizeProviders(existingProviders) {
