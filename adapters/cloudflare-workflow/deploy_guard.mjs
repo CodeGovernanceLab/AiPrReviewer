@@ -24,6 +24,13 @@ export const TARGET_WORKERS = Object.freeze({
     expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_PIGBIBI',
     providerSecrets: ['DEEPSEEK_API_KEY'],
   }),
+  cgl: Object.freeze({
+    config: 'wrangler.cgl.toml',
+    worker: 'cgl-pr-reviewer',
+    githubAppIdEnv: 'GITHUB_APP_ID',
+    expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_CGL',
+    providerSecrets: ['DEEPSEEK_API_KEY'],
+  }),
   'qsl-opencode': Object.freeze({
     config: 'wrangler.qsl-opencode.toml',
     worker: 'qsl-opencode-pr-reviewer',

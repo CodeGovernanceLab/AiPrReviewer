@@ -11,7 +11,7 @@ GITHUB_APP_ID = "1234567"
 REVIEWER_LOGIN = "cgl-opencode-reviewer[bot]"
 FALLBACK_GRACE_MINUTES = "10"
 REVIEW_MENTION_HANDLE = "@cgl-opencode-reviewer review"
-TRUSTED_REVIEWERS_JSON = '{}'
+TRUSTED_REVIEWERS_JSON = '{"cgl-ai-reviewer[bot]":["deepseek"]}'
 
 [[workflows]]
 name = "cgl-opencode-pr-review-workflow"
