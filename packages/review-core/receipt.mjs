@@ -2,6 +2,19 @@
 
 import { computeFindingId } from './policy.mjs';
 
+const SEVERITY_RANK = { critical: 0, p0: 0, high: 1, p1: 1, medium: 2, p2: 2, low: 3, p3: 3 };
+const SEVERITY_LABEL = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'];
+
+function computeMaxSeverity(findings = []) {
+  let worst = null;
+  for (const f of Array.isArray(findings) ? findings : []) {
+    const key = String(f?.severity || 'medium').trim().toLowerCase();
+    const rank = Object.hasOwn(SEVERITY_RANK, key) ? SEVERITY_RANK[key] : 1;
+    if (worst === null || rank < worst) worst = rank;
+  }
+  return worst === null ? null : SEVERITY_LABEL[worst];
+}
+
 export function formatReceiptComment({
   headSha,
   provider = 'deepseek',
@@ -18,6 +31,7 @@ export function formatReceiptComment({
   const assetNames = (Array.isArray(skippedAssets) ? skippedAssets : [])
     .map(item => (typeof item === 'string' ? item : item?.filename))
     .filter(Boolean);
+  const maxSeverity = computeMaxSeverity(verdict?.findings);
   const receipt = {
     review: {
       provider,
@@ -26,6 +40,7 @@ export function formatReceiptComment({
       status: 'completed',
       coverage: truncated ? 'partial' : 'complete',
       unresolved_findings: verdict.unresolved_findings,
+      ...(maxSeverity ? { max_severity: maxSeverity } : {}),
       ...(dismissal?.by ? { dismissed_by: dismissal.by } : {}),
       ...(dismissal?.reason ? { dismissed_reason: dismissal.reason } : {}),
       ...(Number.isSafeInteger(dismissal?.comment_id) ? { dismissed_comment_id: dismissal.comment_id } : {}),

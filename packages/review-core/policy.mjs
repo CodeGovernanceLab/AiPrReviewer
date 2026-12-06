@@ -34,8 +34,20 @@ function extractMarkerPayload(body, marker) {
 }
 
 const RECEIPT_FINDING_LINE_RE = /^\s*[-*]\s*\*\*\[([A-Za-z]+)\]\*\*\s*(.+?)(?:\s*\(`?(F-[0-9a-f]{8})`?\))?\s*:\s*(.+)$/i;
-const REVIEW_SEVERITIES = new Set(['high', 'medium', 'low']);
-const BLOCKING_SEVERITIES = new Set(['high', 'medium']);
+export const REVIEW_SEVERITIES = new Set(['critical', 'high', 'medium', 'low']);
+export const BLOCKING_SEVERITIES = new Set(['critical', 'high', 'medium']);
+export const OWNER_ONLY_DISMISS_SEVERITIES = new Set(['critical', 'high']);
+
+export function isOwnerOnlyDismissSeverity(severity) {
+  return OWNER_ONLY_DISMISS_SEVERITIES.has(String(severity || '').trim().toLowerCase());
+}
+
+export function canAuthorizeDismissBatch(matchedFindings = [], { isOwner = false } = {}) {
+  if (isOwner) return true;
+  return !(Array.isArray(matchedFindings) ? matchedFindings : []).some(
+    f => isOwnerOnlyDismissSeverity(f?.severity),
+  );
+}
 const COMPARE_SHA_RE = /^[0-9a-f]{7,64}$/i;
 const DEFAULT_MANIFEST_MAX_ENTRIES = 300;
 const STATIC_ASSET_EXT_RE = /\.(?:svg|png|jpe?g|webp|ico|woff2?|ttf|otf|eot)$/i;
@@ -521,7 +533,7 @@ export function reconcileModelDismissals({
       remainingFindings.push(finding);
       continue;
     }
-    if (sev === 'high' && !allowHighDismissal && !req.isOwner) {
+    if (OWNER_ONLY_DISMISS_SEVERITIES.has(sev) && !allowHighDismissal && !req.isOwner) {
       rejectedHighIds.push(finding.id);
       remainingFindings.push(finding);
       continue;
@@ -624,7 +636,7 @@ export function applyDismissToReceipt(
     const isBlocking = BLOCKING_SEVERITIES.has(sev);
     const matchesTarget = targetFiles.size === 0 || (file && targetFiles.has(file));
     if (isBlocking && matchesTarget) {
-      if (sev === 'high' && !allowHigh) {
+      if (OWNER_ONLY_DISMISS_SEVERITIES.has(sev) && !allowHigh) {
         blockedHigh = true;
         remainingFindings.push(finding);
       } else {
