@@ -25,6 +25,7 @@ import {
   isAuthorizedDismissOwner,
   findLatestReceiptForHead,
   applyDismissToReceipt,
+  hasPrimaryUnavailableForHead,
 } from '../../packages/review-core/policy.mjs';
 import {
   buildReviewMessages,
@@ -32,6 +33,8 @@ import {
   requiredProviderCountForReview,
   executeReviewWithFallback,
   isNonRetryableProviderError,
+  classifyProviderFailureReason,
+  isQuotaExhaustedError,
   mergeBatchVerdicts,
 } from '../../packages/review-core/provider.mjs';
 import {
@@ -41,9 +44,53 @@ import {
   flagsFromEnv,
   normalizeApiReviewerRole,
   planApiReviewer,
+  primaryCircuitCooldownMinutesFromEnv,
   syncDebounceSecondsFromEnv,
 } from '../../packages/review-core/route.mjs';
-import { formatReceiptComment } from '../../packages/review-core/receipt.mjs';
+import { formatReceiptComment, formatPrimaryUnavailableComment } from '../../packages/review-core/receipt.mjs';
+
+const primaryCircuitBreaker = new Map();
+
+function getOpenCircuit(provider, nowMs = Date.now()) {
+  const key = String(provider || '').trim().toLowerCase();
+  const entry = primaryCircuitBreaker.get(key);
+  if (!entry) return null;
+  if (entry.untilMs <= nowMs) {
+    primaryCircuitBreaker.delete(key);
+    return null;
+  }
+  return entry;
+}
+
+function tripPrimaryCircuit(provider, reason, cooldownMinutes, nowMs = Date.now()) {
+  if (!(cooldownMinutes > 0)) return;
+  const key = String(provider || '').trim().toLowerCase();
+  primaryCircuitBreaker.set(key, {
+    untilMs: nowMs + cooldownMinutes * 60_000,
+    reason,
+  });
+}
+
+async function postPrimaryUnavailableOnce({ env, owner, repo, prNumber, installationId, headSha, provider, reason }) {
+  try {
+    const jwt = await createAppJwt(env.GITHUB_APP_ID, env.GITHUB_APP_PRIVATE_KEY);
+    const token = await getInstallationToken(jwt, installationId);
+    const ctx = await fetchPrContext(owner, repo, prNumber, token);
+    if (shouldSkipPrState(ctx.pr, { allowDraft: true }) || ctx.pr.head.sha !== headSha) {
+      return false;
+    }
+    const ownLogin = String(env.REVIEWER_LOGIN || '').trim().toLowerCase();
+    const selfProviders = ownLogin ? { [ownLogin]: [provider] } : {};
+    if (hasPrimaryUnavailableForHead(ctx.comments, headSha, { reviewerProviders: selfProviders })) {
+      return false;
+    }
+    const body = formatPrimaryUnavailableComment({ headSha, provider, reason });
+    await postPrComment(owner, repo, prNumber, body, token);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 async function checkReviewQuorum({
   env,
@@ -81,6 +128,9 @@ async function checkReviewQuorum({
       enabledSubscriptionProviders: enabledSubscriptions,
     }),
   });
+  const primaryUnavailable = hasPrimaryUnavailableForHead(ctx.comments, headSha, {
+    reviewerProviders,
+  });
   const decision = planApiReviewer({
     provider,
     role: providerRole,
@@ -90,6 +140,7 @@ async function checkReviewQuorum({
     graceMinutes,
     waitedForFallback,
     stickyProvider: previousReview?.provider ?? null,
+    primaryUnavailable,
   });
   if (!decision.run) {
     return {
@@ -258,6 +309,28 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
     }
     const providerRole = normalizeApiReviewerRole(this.env.AI_REVIEW_PROVIDER_ROLE || 'primary');
     const graceMinutes = fallbackGraceMinutesFromEnv(this.env);
+    const cooldownMinutes = primaryCircuitCooldownMinutesFromEnv(this.env);
+    if (providerRole === 'primary' && !forceProvider) {
+      const openCircuit = getOpenCircuit(provider);
+      if (openCircuit) {
+        await step.do('signal-primary-circuit-open', () => postPrimaryUnavailableOnce({
+          env: this.env,
+          owner,
+          repo,
+          prNumber,
+          installationId,
+          headSha,
+          provider,
+          reason: openCircuit.reason,
+        }));
+        return {
+          status: 'circuit_open',
+          provider,
+          reason: openCircuit.reason,
+          headSha,
+        };
+      }
+    }
     const syncDebounceSeconds = syncDebounceSecondsFromEnv(this.env);
     const enabledSubscriptions = enabledSubscriptionProviders(flagsFromEnv(this.env));
     if (
@@ -289,11 +362,22 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
       () => checkReviewQuorum(contextFor(false))
     );
     if (reviewContext.skip && reviewContext.waitMinutes > 0) {
-      await step.sleep('wait-fallback-grace', `${reviewContext.waitMinutes} minutes`);
+      // Short initial probe catches fast-failing primary signals without waiting the full grace window.
+      await step.sleep('wait-fallback-probe', '30 seconds');
       reviewContext = await step.do(
-        'recheck-review-quorum',
-        () => checkReviewQuorum(contextFor(true))
+        'probe-review-quorum',
+        () => checkReviewQuorum(contextFor(false))
       );
+      if (reviewContext.skip && reviewContext.waitMinutes > 0) {
+        const remainingSeconds = Math.max(0, Math.round(reviewContext.waitMinutes * 60) - 30);
+        if (remainingSeconds > 0) {
+          await step.sleep('wait-fallback-grace', `${remainingSeconds} seconds`);
+        }
+        reviewContext = await step.do(
+          'recheck-review-quorum',
+          () => checkReviewQuorum(contextFor(true))
+        );
+      }
     }
     if (reviewContext.skip) {
       return { status: 'skipped', reason: reviewContext.reason };
@@ -333,7 +417,24 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
             crossReview,
           });
         } catch (error) {
-          if (isNonRetryableProviderError(error)) {
+          const quotaExhausted = isQuotaExhaustedError(error);
+          if (quotaExhausted || isNonRetryableProviderError(error)) {
+            if (providerRole === 'primary') {
+              const reason = classifyProviderFailureReason(error);
+              if (quotaExhausted) {
+                tripPrimaryCircuit(provider, reason, cooldownMinutes);
+              }
+              await postPrimaryUnavailableOnce({
+                env: this.env,
+                owner,
+                repo,
+                prNumber,
+                installationId,
+                headSha,
+                provider,
+                reason,
+              });
+            }
             throw new NonRetryableError(error.message);
           }
           throw error;

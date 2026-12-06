@@ -914,6 +914,50 @@ export function shouldTriggerNow({ eventName, action, commentBody, mentionHandle
   return false;
 }
 
+const PRIMARY_UNAVAILABLE_STATUS_RE = /<!--\s*ai-review-status:v1\s+(\{[\s\S]*?\})\s*-->/;
+const HEX40_RE = /^[0-9a-f]{40}$/i;
+
+export function parsePrimaryUnavailableStatus(body) {
+  const match = PRIMARY_UNAVAILABLE_STATUS_RE.exec(String(body || ''));
+  if (!match) return null;
+  try {
+    const parsed = JSON.parse(match[1]);
+    if (parsed?.status !== 'primary_unavailable') return null;
+    const provider = String(parsed?.provider || '').trim().toLowerCase();
+    const commitSha = String(parsed?.commit_sha || '').trim().toLowerCase();
+    const reason = String(parsed?.reason || '').trim().toLowerCase();
+    if (!provider || !HEX40_RE.test(commitSha) || !reason) return null;
+    return { status: 'primary_unavailable', provider, commitSha, reason };
+  } catch {
+    return null;
+  }
+}
+
+export function hasPrimaryUnavailableForHead(
+  comments = [],
+  headSha = '',
+  { reviewerProviders = {} } = {}
+) {
+  const targetSha = String(headSha || '').trim().toLowerCase();
+  if (!HEX40_RE.test(targetSha)) return false;
+  const trustedMap = new Map(
+    Object.entries(reviewerProviders || {}).map(([login, providers]) => [
+      String(login || '').trim().toLowerCase(),
+      new Set((Array.isArray(providers) ? providers : []).map(p => String(p || '').trim().toLowerCase())),
+    ])
+  );
+  for (const comment of Array.isArray(comments) ? comments : []) {
+    const login = String(comment?.user?.login || '').trim().toLowerCase();
+    const allowedProviders = trustedMap.get(login);
+    if (!allowedProviders || !allowedProviders.size) continue;
+    const status = parsePrimaryUnavailableStatus(comment?.body || '');
+    if (status && status.commitSha === targetSha && allowedProviders.has(status.provider)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function planPullRequestWebhook({ eventName, payload, mentionHandle, fallbackWaitMinutes = 12 }) {
   const installationId = payload?.installation?.id;
   const owner = payload?.repository?.owner?.login;
@@ -977,7 +1021,8 @@ export function planPullRequestWebhook({ eventName, payload, mentionHandle, fall
       commentBody: body,
       mentionHandle: effectiveHandle,
     });
-    if (!mentioned && !isCodexQuotaComment(body, login)) {
+    const primaryUnavailableSignal = Boolean(parsePrimaryUnavailableStatus(body));
+    if (!mentioned && !isCodexQuotaComment(body, login) && !primaryUnavailableSignal) {
       return { action: 'ignore', reason: 'Comment ignored' };
     }
     return {
