@@ -36,6 +36,7 @@ import {
   canAuthorizeDismissBatch,
   maxStaticAssetBytesFromEnv,
   hasPrimaryUnavailableForHead,
+  hasFallbackUnavailableForHead,
 } from '../../packages/review-core/policy.mjs';
 import {
   buildReviewMessages,
@@ -57,7 +58,7 @@ import {
   primaryCircuitCooldownMinutesFromEnv,
   syncDebounceSecondsFromEnv,
 } from '../../packages/review-core/route.mjs';
-import { formatReceiptComment, formatPrimaryUnavailableComment } from '../../packages/review-core/receipt.mjs';
+import { formatReceiptComment, formatPrimaryUnavailableComment, formatFallbackUnavailableComment } from '../../packages/review-core/receipt.mjs';
 
 const primaryCircuitBreaker = new Map();
 
@@ -95,6 +96,27 @@ async function postPrimaryUnavailableOnce({ env, owner, repo, prNumber, installa
       return false;
     }
     const body = formatPrimaryUnavailableComment({ headSha, provider, reason });
+    await postPrComment(owner, repo, prNumber, body, token);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function postFallbackUnavailableOnce({ env, owner, repo, prNumber, installationId, headSha, provider, reason }) {
+  try {
+    const jwt = await createAppJwt(env.GITHUB_APP_ID, env.GITHUB_APP_PRIVATE_KEY);
+    const token = await getInstallationToken(jwt, installationId);
+    const ctx = await fetchPrContext(owner, repo, prNumber, token);
+    if (shouldSkipPrState(ctx.pr, { allowDraft: true }) || ctx.pr.head.sha !== headSha) {
+      return false;
+    }
+    const ownLogin = String(env.REVIEWER_LOGIN || '').trim().toLowerCase();
+    const selfProviders = ownLogin ? { [ownLogin]: [provider] } : {};
+    if (hasFallbackUnavailableForHead(ctx.comments, headSha, { reviewerProviders: selfProviders })) {
+      return false;
+    }
+    const body = formatFallbackUnavailableComment({ headSha, provider, reason });
     await postPrComment(owner, repo, prNumber, body, token);
     return true;
   } catch {
@@ -217,7 +239,7 @@ async function checkReviewQuorum({
     assetFindings,
     truncated,
   } = buildReviewBatches(filesToReview, { maxAssetBytes });
-  if (!batches.length && !skippedAssets.length && !assetFindings.length) {
+  if (!batches.length && !skippedAssets.length && !assetFindings.length && !skippedFiles.length) {
     return { skip: true, reason: 'empty_diff' };
   }
   const ownerLogins = ownerLoginsFromEnv(env);
@@ -612,12 +634,23 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
         } catch (error) {
           const quotaExhausted = isQuotaExhaustedError(error);
           if (quotaExhausted || isNonRetryableProviderError(error)) {
+            const reason = classifyProviderFailureReason(error);
             if (providerRole === 'primary') {
-              const reason = classifyProviderFailureReason(error);
               if (quotaExhausted) {
                 tripPrimaryCircuit(provider, reason, cooldownMinutes);
               }
               await postPrimaryUnavailableOnce({
+                env: this.env,
+                owner,
+                repo,
+                prNumber,
+                installationId,
+                headSha,
+                provider,
+                reason,
+              });
+            } else if (providerRole === 'fallback') {
+              await postFallbackUnavailableOnce({
                 env: this.env,
                 owner,
                 repo,
@@ -638,18 +671,23 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
 
     const assetFindings = Array.isArray(reviewContext.assetFindings) ? reviewContext.assetFindings : [];
     const skippedAssets = Array.isArray(reviewContext.skippedAssets) ? reviewContext.skippedAssets : [];
+    const skippedFiles = Array.isArray(reviewContext.skippedFiles) ? reviewContext.skippedFiles : [];
     const merged = batchResults.length
       ? mergeBatchVerdicts(batchResults)
       : {
           verdict: {
             summary: assetFindings.length
               ? `Deterministic static asset check flagged ${assetFindings.length} issue(s).`
-              : `Deterministic static asset checks passed for ${skippedAssets.length} file(s); no code diff to review.`,
+              : skippedAssets.length
+                ? `Deterministic static asset checks passed for ${skippedAssets.length} file(s); no code diff to review.`
+                : `Deterministic non-code check passed for ${skippedFiles.length} skipped lockfile/generated file(s); no code diff to review.`,
             unresolved_findings: assetFindings.length > 0,
             findings: [],
           },
           provider,
-          model: 'deterministic-asset-check',
+          model: (assetFindings.length || skippedAssets.length)
+            ? 'deterministic-asset-check'
+            : 'deterministic-non-code-check',
         };
     if (assetFindings.length) {
       merged.verdict = {

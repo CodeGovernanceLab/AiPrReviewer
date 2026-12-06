@@ -114,3 +114,22 @@ export function formatPrimaryUnavailableComment({
     `\`primary=${normalizedProvider}(${normalizedReason}) -> fallback=ready\``,
   ].join('\n');
 }
+
+export function formatFallbackUnavailableComment({
+  headSha,
+  provider = 'deepseek',
+  reason = 'quota_exhausted',
+}) {
+  const normalizedProvider = String(provider || 'deepseek').trim().toLowerCase() || 'deepseek';
+  const normalizedReason = String(reason || 'provider_unavailable').trim().toLowerCase() || 'provider_unavailable';
+  const payload = {
+    status: 'fallback_unavailable',
+    provider: normalizedProvider,
+    commit_sha: String(headSha || '').trim(),
+    reason: normalizedReason,
+  };
+  return [
+    `<!-- ai-review-status:v1 ${JSON.stringify(payload)} -->`,
+    `\`fallback=${normalizedProvider}(${normalizedReason})\` — AI review blocked; restore provider quota or configure Gemini backup credentials.`,
+  ].join('\n');
+}

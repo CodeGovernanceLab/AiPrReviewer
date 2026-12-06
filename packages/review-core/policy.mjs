@@ -1406,6 +1406,47 @@ export function hasPrimaryUnavailableForHead(
   return false;
 }
 
+export function parseFallbackUnavailableStatus(body) {
+  const match = PRIMARY_UNAVAILABLE_STATUS_RE.exec(String(body || ''));
+  if (!match) return null;
+  try {
+    const parsed = JSON.parse(match[1]);
+    if (parsed?.status !== 'fallback_unavailable') return null;
+    const provider = String(parsed?.provider || '').trim().toLowerCase();
+    const commitSha = String(parsed?.commit_sha || '').trim().toLowerCase();
+    const reason = String(parsed?.reason || '').trim().toLowerCase();
+    if (!provider || !HEX40_RE.test(commitSha) || !reason) return null;
+    return { status: 'fallback_unavailable', provider, commitSha, reason };
+  } catch {
+    return null;
+  }
+}
+
+export function hasFallbackUnavailableForHead(
+  comments = [],
+  headSha = '',
+  { reviewerProviders = {} } = {}
+) {
+  const targetSha = String(headSha || '').trim().toLowerCase();
+  if (!HEX40_RE.test(targetSha)) return false;
+  const trustedMap = new Map(
+    Object.entries(reviewerProviders || {}).map(([login, providers]) => [
+      String(login || '').trim().toLowerCase(),
+      new Set((Array.isArray(providers) ? providers : []).map(p => String(p || '').trim().toLowerCase())),
+    ])
+  );
+  for (const comment of Array.isArray(comments) ? comments : []) {
+    const login = String(comment?.user?.login || '').trim().toLowerCase();
+    const allowedProviders = trustedMap.get(login);
+    if (!allowedProviders || !allowedProviders.size) continue;
+    const status = parseFallbackUnavailableStatus(comment?.body || '');
+    if (status && status.commitSha === targetSha && allowedProviders.has(status.provider)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function planPullRequestWebhook({ eventName, payload, mentionHandle, fallbackWaitMinutes = 12 }) {
   const installationId = payload?.installation?.id;
   const owner = payload?.repository?.owner?.login;

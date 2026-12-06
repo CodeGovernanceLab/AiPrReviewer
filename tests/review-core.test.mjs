@@ -61,7 +61,7 @@ import {
   isNonRetryableProviderError,
   mergeBatchVerdicts,
 } from '../packages/review-core/provider.mjs';
-import { formatReceiptComment } from '../packages/review-core/receipt.mjs';
+import { formatReceiptComment, formatFallbackUnavailableComment } from '../packages/review-core/receipt.mjs';
 import {
   DEFAULT_FALLBACK_GRACE_MINUTES,
   DEFAULT_SYNC_DEBOUNCE_SECONDS,
@@ -3252,7 +3252,11 @@ import {
   isOwnerOnlyDismissSeverity,
   canAuthorizeDismissBatch,
   isStaleHeadBeforePost,
+  parseFallbackUnavailableStatus,
+  hasFallbackUnavailableForHead,
+  parsePrimaryUnavailableStatus,
 } from '../packages/review-core/policy.mjs';
+import { hasGeminiCredentials } from '../packages/review-core/provider.mjs';
 
 test('formatReceiptComment emits structured max_severity and blocks non-owner critical dismissal', () => {
   const critFinding = { severity: 'critical', file: 'src/auth.js', message: 'Signature bypass.' };
@@ -3370,4 +3374,103 @@ test('postPrCommentIfHeadCurrent verifies fetchPrHead shape and skips POST on st
   });
   assert.deepEqual(closed, { posted: false, reason: 'stale_head' });
   assert.equal(calls.filter(c => c.method === 'POST').length, 0);
+});
+
+test('DeepSeek quota exhaustion automatically falls back to configured Gemini AI Studio or GCP Agent Platform', async () => {
+  const messages = { system: 'Review carefully.', user: 'diff +const x = 1;' };
+  assert.equal(hasGeminiCredentials({}), false);
+  assert.equal(hasGeminiCredentials({ GEMINI_API_KEY: 'gm-key' }), true);
+  assert.equal(hasGeminiCredentials({ GEMINI_AGENT_PROJECT_ID: 'proj-1', GEMINI_AGENT_SERVICE_ACCOUNT_JSON: '{}' }), true);
+
+  // Case 1: DeepSeek 402 -> automatic Gemini AI Studio backup, preserving provider='deepseek' identity.
+  const studioCalls = [];
+  const studioRes = await executeReviewWithFallback(
+    {
+      env: {
+        AI_REVIEW_PROVIDER: 'deepseek',
+        DEEPSEEK_API_KEY: 'ds-empty',
+        GEMINI_API_KEY: 'gm-backup-key',
+        GEMINI_MODEL: 'gemini-3.8-flash',
+      },
+      messages,
+    },
+    async (url) => {
+      studioCalls.push(url);
+      if (url.includes('deepseek.com')) {
+        return new Response(JSON.stringify({ error: { message: 'Insufficient Balance' } }), { status: 402 });
+      }
+      if (url.includes('generativelanguage.googleapis.com')) {
+        return new Response(JSON.stringify({
+          candidates: [{ content: { parts: [{ text: '{"summary":"Gemini backup clean","unresolved_findings":false,"findings":[]}' }] } }],
+        }), { status: 200 });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    }
+  );
+  assert.equal(studioCalls.length, 2);
+  assert.equal(studioRes.provider, 'deepseek');
+  assert.equal(studioRes.model, 'gemini:gemini-3.8-flash');
+  assert.equal(studioRes.verdict.unresolved_findings, false);
+
+  // Case 2: DeepSeek 429 -> automatic GCP Agent Platform (credits) backup without needing GEMINI_API_KEY.
+  const gcpCalls = [];
+  const gcpRes = await executeReviewWithFallback(
+    {
+      env: {
+        AI_REVIEW_PROVIDER: 'deepseek',
+        DEEPSEEK_API_KEY: 'ds-empty',
+        GEMINI_AGENT_PROJECT_ID: 'my-gcp-proj',
+        GEMINI_AGENT_SERVICE_ACCOUNT_JSON: '{"project_id":"my-gcp-proj"}',
+        GEMINI_AGENT_MODEL: 'gemini-3.8-flash',
+      },
+      messages,
+      getGcpToken: async () => ({ accessToken: 'gcp-tok', projectId: 'my-gcp-proj' }),
+    },
+    async (url) => {
+      gcpCalls.push(url);
+      if (url.includes('deepseek.com')) {
+        return new Response('rate limited', { status: 429 });
+      }
+      if (url.includes('aiplatform.googleapis.com')) {
+        return new Response(JSON.stringify({
+          candidates: [{ content: { parts: [{ text: '{"summary":"GCP Gemini clean","unresolved_findings":false,"findings":[]}' }] } }],
+        }), { status: 200 });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    }
+  );
+  assert.equal(gcpCalls.length, 2);
+  assert.equal(gcpRes.provider, 'deepseek');
+  assert.equal(gcpRes.model, 'gemini:gemini-3.8-flash');
+
+  // Case 3: DeepSeek 402 without Gemini credentials fails closed as before.
+  await assert.rejects(
+    executeReviewWithFallback(
+      { env: { AI_REVIEW_PROVIDER: 'deepseek', DEEPSEEK_API_KEY: 'ds-empty' }, messages },
+      async () => new Response('Insufficient Balance', { status: 402 })
+    ),
+    /402/
+  );
+});
+
+test('fallback_unavailable status comment round-trips cleanly without triggering primary_unavailable webhook loop', () => {
+  const head = 'c'.repeat(40);
+  const body = formatFallbackUnavailableComment({ headSha: head, provider: 'deepseek', reason: 'quota_exhausted' });
+  assert.match(body, /fallback=deepseek\(quota_exhausted\)/);
+  assert.equal(parsePrimaryUnavailableStatus(body), null);
+  assert.deepEqual(parseFallbackUnavailableStatus(body), {
+    status: 'fallback_unavailable',
+    provider: 'deepseek',
+    commitSha: head,
+    reason: 'quota_exhausted',
+  });
+  const comments = [{ user: { login: 'cgl-ai-reviewer[bot]' }, body }];
+  assert.equal(
+    hasFallbackUnavailableForHead(comments, head, { reviewerProviders: { 'cgl-ai-reviewer[bot]': ['deepseek'] } }),
+    true
+  );
+  assert.equal(
+    hasFallbackUnavailableForHead(comments, 'd'.repeat(40), { reviewerProviders: { 'cgl-ai-reviewer[bot]': ['deepseek'] } }),
+    false
+  );
 });
