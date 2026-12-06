@@ -2781,9 +2781,9 @@ test('buildReviewMessages injects trusted file manifest calibration and untruste
   });
   const boundaryIdx = messages.user.indexOf('## BEGIN UNTRUSTED_PR_CONTENT_');
   const calibrationIdx = messages.user.indexOf('## PR File Manifest & Test Removal Calibration');
-  const manifestIdx = messages.user.indexOf('### PR File Manifest (git diff --name-status, 4 files)');
+  const manifestIdx = messages.user.indexOf('### Trusted PR File Manifest (git diff --name-status, 4 files)');
   assert.ok(calibrationIdx >= 0 && calibrationIdx < boundaryIdx, 'calibration must stay in trusted prompt section');
-  assert.ok(manifestIdx > boundaryIdx, 'file paths must stay inside untrusted PR content boundary');
+  assert.ok(manifestIdx > calibrationIdx && manifestIdx < boundaryIdx, 'trusted GitHub API manifest must precede untrusted PR content');
   assert.match(messages.user, /A: 0, M: 1, D: 3, R: 0/);
   assert.match(messages.user, /D\tsrc\/components\/BenchmarkPanel\.tsx/);
   assert.match(messages.user, /D\tsrc\/desk\/StrategiesPage\.tsx/);
@@ -2820,9 +2820,11 @@ test('parseDismissCommand, owner auth, and webhook routing fail closed', () => {
     reason: '组件已删除',
   });
 
-  // Missing reason must fail closed.
+  // Missing reason and non-dismiss verbs (such as ack / false-positive) must fail closed.
   assert.equal(parseDismissCommand('@qsl-opencode-reviewer dismiss   ', { mentionHandle: handle }), null);
   assert.equal(parseDismissCommand('@qsl-opencode-reviewer dismiss file:a.test.ts', { mentionHandle: handle }), null);
+  assert.equal(parseDismissCommand('@qsl-opencode-reviewer ack, will look later', { mentionHandle: handle }), null);
+  assert.equal(parseDismissCommand('@qsl-opencode-reviewer false-positive maybe?', { mentionHandle: handle }), null);
   assert.equal(parseDismissCommand('@other-bot dismiss some reason', { mentionHandle: handle }), null);
 
   // Owner authorization: default requires non-bot OWNER; explicit REVIEW_OWNER_LOGINS overrides.
@@ -2892,6 +2894,16 @@ test('applyDismissToReceipt and formatReceiptComment resolve false positives cle
   assert.ok(latest);
   assert.equal(latest.unresolvedFindings, true);
   assert.equal(latest.findings.length, 3);
+  // Missing reviewerLogin must fail closed so forged user comments cannot be trusted.
+  assert.equal(findLatestReceiptForHead(comments, headSha, { reviewerLogin: '', provider: 'opencode' }), null);
+  // Unparseable blocking receipt must fail closed rather than silently flipping to resolved.
+  assert.deepEqual(
+    applyDismissToReceipt(
+      { unresolvedFindings: true, findings: [] },
+      { files: [], dismissedBy: 'repo-owner', reason: 'verified' }
+    ),
+    { changed: false, reason: 'no_matching_findings' }
+  );
 
   // Scoped dismiss only clears the targeted false positive; unrelated MEDIUM keeps unresolved_findings=true.
   const partialDismiss = applyDismissToReceipt(latest, {
@@ -2934,7 +2946,7 @@ test('applyDismissToReceipt and formatReceiptComment resolve false positives cle
   const reparsed = parseReceiptFindings(dismissedBody);
   assert.deepEqual(reparsed, [{ severity: 'low', file: 'src/app.tsx', message: 'Consider renaming helper.' }]);
 
-  // Local CLI parses --dismiss options cleanly.
+  // Local CLI parses --dismiss options cleanly and rejects invalid flag combinations.
   const cliArgs = parseLocalArgs([
     '--repo', 'Org/Repo',
     '--pr', '1311',
@@ -2945,6 +2957,8 @@ test('applyDismissToReceipt and formatReceiptComment resolve false positives cle
   assert.equal(cliArgs.dismissReason, 'Verified false positive');
   assert.deepEqual(cliArgs.dismissFiles, ['src/components/BenchmarkPanel.test.tsx']);
   assert.equal(cliArgs.dismissedBy, 'repo-owner');
+  assert.throws(() => parseLocalArgs(['--repo', 'Org/Repo', '--pr', '1311', '--dismiss']), /non-empty reason/);
+  assert.throws(() => parseLocalArgs(['--repo', 'Org/Repo', '--pr', '1311', '--file', 'a.ts']), /only be used with --dismiss/);
 });
 
 test('both adapters pass fileStatusList and support owner dismiss', () => {

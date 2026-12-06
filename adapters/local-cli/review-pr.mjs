@@ -19,6 +19,7 @@ import {
   selectIncrementalReview,
   selectFilesForIncrementalReview,
   isLowRiskAutomatedPr,
+  prFileStatusListFromFiles,
   findLatestReceiptForHead,
   applyDismissToReceipt,
 } from '../../packages/review-core/policy.mjs';
@@ -45,14 +46,21 @@ function normalizePrivateKeyPem(pem) {
 
 export function parseArgs(argv) {
   const args = { dryRun: false, force: false, dismissReason: '', dismissFiles: [], dismissedBy: '' };
+  let sawDismissFlag = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--repo') args.repo = argv[++i];
     else if (a === '--pr') args.pr = Number(argv[++i]);
     else if (a === '--dry-run') args.dryRun = true;
     else if (a === '--force') args.force = true;
-    else if (a === '--dismiss') args.dismissReason = String(argv[++i] || '').trim();
-    else if (a === '--file') {
+    else if (a === '--dismiss') {
+      sawDismissFlag = true;
+      const next = argv[i + 1];
+      if (!next || next.startsWith('--')) {
+        throw new Error('--dismiss requires a non-empty reason');
+      }
+      args.dismissReason = String(argv[++i] || '').trim();
+    } else if (a === '--file') {
       const f = String(argv[++i] || '').trim();
       if (f) args.dismissFiles.push(f);
     } else if (a === '--dismissed-by') args.dismissedBy = String(argv[++i] || '').trim();
@@ -61,6 +69,12 @@ export function parseArgs(argv) {
     throw new Error(
       'Usage: review-pr.mjs --repo <owner/name> --pr <number> [--dry-run] [--force] [--dismiss <reason> [--file <path>] [--dismissed-by <login>]]'
     );
+  }
+  if (sawDismissFlag && !args.dismissReason) {
+    throw new Error('--dismiss requires a non-empty reason');
+  }
+  if (!sawDismissFlag && (args.dismissFiles.length > 0 || args.dismissedBy)) {
+    throw new Error('--file and --dismissed-by can only be used with --dismiss');
   }
   return args;
 }
@@ -295,11 +309,7 @@ async function main() {
     agentsMd: ctx.agentsMd,
     relatedFiles,
     allFiles: reviewPathsFromFiles(ctx.files).length ? reviewPathsFromFiles(ctx.files) : includedFiles,
-    fileStatusList: ctx.files.map(file => ({
-      filename: file.filename,
-      status: file.status,
-      ...(file.previous_filename ? { previous_filename: file.previous_filename } : {}),
-    })),
+    fileStatusList: prFileStatusListFromFiles(ctx.files),
     skippedFiles,
     previousReview: incremental?.previousReview || null,
     incrementalDiffText: incremental?.incrementalDiffText || '',

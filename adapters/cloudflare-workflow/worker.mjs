@@ -19,6 +19,7 @@ import {
   selectIncrementalReview,
   selectFilesForIncrementalReview,
   isLowRiskAutomatedPr,
+  prFileStatusListFromFiles,
   parseDismissCommand,
   ownerLoginsFromEnv,
   isAuthorizedDismissOwner,
@@ -127,11 +128,7 @@ async function checkReviewQuorum({
   }
 
   const allPrFiles = reviewPathsFromFiles(ctx.files);
-  const fileStatusList = ctx.files.map(file => ({
-    filename: file.filename,
-    status: file.status,
-    ...(file.previous_filename ? { previous_filename: file.previous_filename } : {}),
-  }));
+  const fileStatusList = prFileStatusListFromFiles(ctx.files);
   const { files: filesToReview } = selectFilesForIncrementalReview(ctx.files, incremental);
   const { batches, allReviewableFiles, skippedFiles, truncated } = buildReviewBatches(filesToReview);
   if (!batches.length) return { skip: true, reason: 'empty_diff' };

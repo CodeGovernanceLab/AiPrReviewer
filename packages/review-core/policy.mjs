@@ -48,11 +48,21 @@ const FILE_STATUS_CODES = {
 };
 
 function sanitizeSingleLine(value) {
-  return String(value || '').replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim();
+  return String(value || '').replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').replace(/```+/g, '').trim();
 }
 
 function normalizeRepoPath(value) {
   return sanitizeSingleLine(value).replace(/^`+|`+$/g, '').replace(/^\.\//, '').replace(/\/+/g, '/');
+}
+
+export function prFileStatusListFromFiles(files = []) {
+  return (Array.isArray(files) ? files : [])
+    .filter(file => Boolean(sanitizeSingleLine(file?.filename)))
+    .map(file => ({
+      filename: file.filename,
+      status: file.status,
+      ...(file.previous_filename ? { previous_filename: file.previous_filename } : {}),
+    }));
 }
 
 export function summarizePrFileStatuses(files = []) {
@@ -118,7 +128,7 @@ export function parseDismissCommand(commentBody = '', { mentionHandle = '@ai-rev
   if (!body.trim()) return null;
   const target = extractMentionTarget(mentionHandle);
   const cmdRe = new RegExp(
-    `(?:^|\\s)${escapeRegExp(target)}\\s+(?:dismiss(?:-false-positive)?|false-positive|ack)\\b([^\\r\\n]*)`,
+    `(?:^|\\s)${escapeRegExp(target)}\\s+dismiss(?:-false-positive)?\\b([^\\r\\n]*)`,
     'i'
   );
   const match = cmdRe.exec(body);
@@ -168,8 +178,10 @@ export function findLatestReceiptForHead(
   headSha = '',
   { reviewerLogin = '', provider = '' } = {}
 ) {
-  if (!headSha) return null;
   const expectedLogin = String(reviewerLogin || '').trim().toLowerCase();
+  // Fail closed when reviewer identity is unknown so forged user comments
+  // cannot be laundered into trusted bot receipts.
+  if (!headSha || !expectedLogin) return null;
   const expectedProvider = String(provider || '').trim().toLowerCase();
   let newest = null;
   let newestAt = -Infinity;
@@ -178,7 +190,7 @@ export function findLatestReceiptForHead(
   for (const comment of Array.isArray(comments) ? comments : []) {
     if (typeof comment?.body !== 'string' || !comment.body.includes('ai-review-receipt:v1')) continue;
     const login = String(comment?.user?.login || '').trim().toLowerCase();
-    if (expectedLogin && login !== expectedLogin) continue;
+    if (login !== expectedLogin) continue;
     const payload = extractMarkerPayload(comment.body, 'ai-review-receipt:v1');
     const review = payload?.review;
     if (!review || review.commit_sha !== headSha) continue;
@@ -231,9 +243,10 @@ export function applyDismissToReceipt(
   }
 
   if (dismissedFindings.length === 0) {
-    if (!receipt.unresolvedFindings || targetFiles.size > 0) {
-      return { changed: false, reason: targetFiles.size > 0 ? 'no_matching_findings' : 'already_resolved' };
-    }
+    return {
+      changed: false,
+      reason: !receipt.unresolvedFindings ? 'already_resolved' : 'no_matching_findings',
+    };
   }
 
   const remainingBlocking = remainingFindings.some(f => (
