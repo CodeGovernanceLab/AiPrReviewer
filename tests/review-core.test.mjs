@@ -3247,3 +3247,24 @@ test('reconcileModelDismissals preserves new blocking findings and builderLogins
   assert.equal(reconciled.verdict.findings.length, 1);
   assert.equal(reconciled.verdict.findings[0].file, 'src/b.js');
 });
+
+test('formatReceiptComment emits structured max_severity and blocks non-owner critical dismissal', () => {
+  const critFinding = { severity: 'critical', file: 'src/auth.js', message: 'Signature bypass.' };
+  const critId = computeFindingId(critFinding);
+  const body = formatReceiptComment({
+    headSha: 'f'.repeat(40),
+    provider: 'deepseek',
+    model: 'deepseek-flash',
+    verdict: { summary: 'Critical auth bug.', unresolved_findings: true, findings: [critFinding] },
+  });
+  assert.match(body, /"max_severity":"CRITICAL"/);
+
+  const rejected = reconcileModelDismissals({
+    receipt: { headSha: 'f'.repeat(40), findings: [critFinding] },
+    requests: [{ findingId: critId, reason: 'false positive', by: 'author-bot', isOwner: false }],
+    modelVerdict: { dismissed_findings: [{ id: critId, reason: 'looks fine' }], findings: [] },
+    allowHighDismissal: false,
+  });
+  assert.equal(rejected.changed, false);
+  assert.equal(rejected.reason, 'high_requires_owner_or_code_fix');
+});
