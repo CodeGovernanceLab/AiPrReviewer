@@ -34,6 +34,7 @@ import {
   computeFindingId,
   isSvgPath,
   canAuthorizeDismissBatch,
+  isStaleHeadBeforePost,
   maxStaticAssetBytesFromEnv,
   hasPrimaryUnavailableForHead,
 } from '../../packages/review-core/policy.mjs';
@@ -428,6 +429,10 @@ async function handleVerifiedAuthorDismiss({
   if (!reconciled.changed) {
     return { status: 'rejected', reason: reconciled.reason };
   }
+  const latestPr = await fetchPrHead(owner, repo, prNumber, token);
+  if (isStaleHeadBeforePost(latestPr, headSha, { allowDraft: true })) {
+    return { status: 'skipped', reason: 'stale_head' };
+  }
   const body = formatReceiptComment({
     headSha,
     provider: latestReceipt.provider,
@@ -648,9 +653,13 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
       };
     }
 
-    await step.do('post-receipt-comment', async () => {
+    const posted = await step.do('post-receipt-comment', async () => {
       const jwt = await createAppJwt(this.env.GITHUB_APP_ID, this.env.GITHUB_APP_PRIVATE_KEY);
       const token = await getInstallationToken(jwt, installationId);
+      const latestPr = await fetchPrHead(owner, repo, prNumber, token);
+      if (isStaleHeadBeforePost(latestPr, headSha, { allowDraft })) {
+        return { skipped: true, reason: 'stale_head' };
+      }
       const body = formatReceiptComment({
         headSha,
         provider: merged.provider,
@@ -660,7 +669,11 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
         skippedAssets,
       });
       await postPrComment(owner, repo, prNumber, body, token);
+      return { skipped: false };
     });
+    if (posted?.skipped) {
+      return { status: 'skipped', reason: posted.reason, headSha };
+    }
 
     return {
       status: 'reviewed',

@@ -3251,6 +3251,7 @@ test('reconcileModelDismissals preserves new blocking findings and builderLogins
 import {
   isOwnerOnlyDismissSeverity,
   canAuthorizeDismissBatch,
+  isStaleHeadBeforePost,
 } from '../packages/review-core/policy.mjs';
 
 test('formatReceiptComment emits structured max_severity and blocks non-owner critical dismissal', () => {
@@ -3299,4 +3300,14 @@ test('formatReceiptComment emits structured max_severity and blocks non-owner cr
   assert.equal(canAuthorizeDismissBatch([medFinding], { isOwner: false }), true);
   assert.equal(canAuthorizeDismissBatch([critFinding, medFinding], { isOwner: true }), true);
   assert.ok(medId);
+});
+
+test('isStaleHeadBeforePost blocks posting when PR head moved or PR closed during LLM review', () => {
+  const head = 'a'.repeat(40);
+  const moved = 'b'.repeat(40);
+  assert.equal(isStaleHeadBeforePost({ state: 'open', draft: false, head: { sha: head } }, head), false);
+  assert.equal(isStaleHeadBeforePost({ state: 'open', draft: false, head: { sha: moved } }, head), true);
+  assert.equal(isStaleHeadBeforePost({ state: 'closed', draft: false, head: { sha: head } }, head), true);
+  assert.equal(isStaleHeadBeforePost({ state: 'open', draft: true, head: { sha: head } }, head, { allowDraft: false }), true);
+  assert.equal(isStaleHeadBeforePost(null, head), true);
 });

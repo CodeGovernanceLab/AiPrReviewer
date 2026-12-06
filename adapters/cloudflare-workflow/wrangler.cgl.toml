@@ -9,6 +9,7 @@ DEEPSEEK_MODEL = "deepseek-flash"
 REVIEWER_LOGIN = "cgl-ai-reviewer[bot]"
 FALLBACK_GRACE_MINUTES = "10"
 REVIEW_MENTION_HANDLE = "@cgl-ai-reviewer review"
+REVIEW_OWNER_LOGINS = "Pigbibi"
 TRUSTED_REVIEWERS_JSON = '{"cgl-opencode-reviewer[bot]":["opencode"]}'
 
 [[workflows]]

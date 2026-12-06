@@ -9,6 +9,7 @@ DEEPSEEK_MODEL = "deepseek-flash"
 REVIEWER_LOGIN = "gdei-ai-reviewer[bot]"
 FALLBACK_GRACE_MINUTES = "10"
 REVIEW_MENTION_HANDLE = "@gdei-ai-reviewer review"
+REVIEW_OWNER_LOGINS = "Pigbibi"
 TRUSTED_REVIEWERS_JSON = '{"gdei-opencode-reviewer[bot]":["opencode"]}'
 
 [[workflows]]
