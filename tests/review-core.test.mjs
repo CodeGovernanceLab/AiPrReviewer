@@ -3248,9 +3248,15 @@ test('reconcileModelDismissals preserves new blocking findings and builderLogins
   assert.equal(reconciled.verdict.findings[0].file, 'src/b.js');
 });
 
+import {
+  isOwnerOnlyDismissSeverity,
+} from '../packages/review-core/policy.mjs';
+
 test('formatReceiptComment emits structured max_severity and blocks non-owner critical dismissal', () => {
   const critFinding = { severity: 'critical', file: 'src/auth.js', message: 'Signature bypass.' };
+  const medFinding = { severity: 'medium', file: 'src/util.js', message: 'Edge case.' };
   const critId = computeFindingId(critFinding);
+  const medId = computeFindingId(medFinding);
   const body = formatReceiptComment({
     headSha: 'f'.repeat(40),
     provider: 'deepseek',
@@ -3258,6 +3264,9 @@ test('formatReceiptComment emits structured max_severity and blocks non-owner cr
     verdict: { summary: 'Critical auth bug.', unresolved_findings: true, findings: [critFinding] },
   });
   assert.match(body, /"max_severity":"CRITICAL"/);
+  assert.equal(isOwnerOnlyDismissSeverity('critical'), true);
+  assert.equal(isOwnerOnlyDismissSeverity('HIGH'), true);
+  assert.equal(isOwnerOnlyDismissSeverity('medium'), false);
 
   const rejected = reconcileModelDismissals({
     receipt: { headSha: 'f'.repeat(40), findings: [critFinding] },
@@ -3267,4 +3276,25 @@ test('formatReceiptComment emits structured max_severity and blocks non-owner cr
   });
   assert.equal(rejected.changed, false);
   assert.equal(rejected.reason, 'high_requires_owner_or_code_fix');
+
+  // Mixed critical + medium: non-owner cannot dismiss critical via applyDismissToReceipt.
+  const applyRes = applyDismissToReceipt(
+    { headSha: 'f'.repeat(40), unresolvedFindings: true, findings: [critFinding, medFinding] },
+    { files: ['src/auth.js'], dismissedBy: 'cgl-agent-builder[bot]', reason: 'ignore', allowHigh: false },
+  );
+  assert.equal(applyRes.changed, false);
+  assert.equal(applyRes.reason, 'high_requires_owner_or_code_fix');
+
+  // Owner CAN dismiss critical via applyDismissToReceipt.
+  const ownerApply = applyDismissToReceipt(
+    { headSha: 'f'.repeat(40), unresolvedFindings: true, findings: [critFinding] },
+    { files: ['src/auth.js'], dismissedBy: 'Pigbibi', reason: 'verified safe', allowHigh: true },
+  );
+  assert.equal(ownerApply.changed, true);
+  assert.equal(ownerApply.verdict.unresolved_findings, false);
+
+  // Worker guard rejects mixed critical + medium dismissal request from non-owner.
+  const workerGuardBlocks = [critFinding, medFinding].some(f => isOwnerOnlyDismissSeverity(f.severity));
+  assert.equal(workerGuardBlocks, true);
+  assert.ok(medId);
 });

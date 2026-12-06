@@ -33,6 +33,7 @@ import {
   reconcileModelDismissals,
   computeFindingId,
   isSvgPath,
+  isOwnerOnlyDismissSeverity,
   maxStaticAssetBytesFromEnv,
   hasPrimaryUnavailableForHead,
 } from '../../packages/review-core/policy.mjs';
@@ -392,9 +393,8 @@ async function handleVerifiedAuthorDismiss({
   if (!matched.length) {
     return { status: 'skipped', reason: 'no_matching_findings' };
   }
-  const ownerOnlySeverities = new Set(['high', 'critical']);
-  const hasNonHighTarget = matched.some(f => !ownerOnlySeverities.has(String(f.severity || '').toLowerCase()));
-  if (!auth.isOwner && !hasNonHighTarget) {
+  const hasOwnerOnlyTarget = matched.some(f => isOwnerOnlyDismissSeverity(f.severity));
+  if (!auth.isOwner && hasOwnerOnlyTarget) {
     return { status: 'rejected', reason: 'high_requires_owner_or_code_fix' };
   }
 

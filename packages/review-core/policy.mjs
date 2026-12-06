@@ -34,9 +34,13 @@ function extractMarkerPayload(body, marker) {
 }
 
 const RECEIPT_FINDING_LINE_RE = /^\s*[-*]\s*\*\*\[([A-Za-z]+)\]\*\*\s*(.+?)(?:\s*\(`?(F-[0-9a-f]{8})`?\))?\s*:\s*(.+)$/i;
-const REVIEW_SEVERITIES = new Set(['critical', 'high', 'medium', 'low']);
-const BLOCKING_SEVERITIES = new Set(['critical', 'high', 'medium']);
-const OWNER_ONLY_DISMISS_SEVERITIES = new Set(['critical', 'high']);
+export const REVIEW_SEVERITIES = new Set(['critical', 'high', 'medium', 'low']);
+export const BLOCKING_SEVERITIES = new Set(['critical', 'high', 'medium']);
+export const OWNER_ONLY_DISMISS_SEVERITIES = new Set(['critical', 'high']);
+
+export function isOwnerOnlyDismissSeverity(severity) {
+  return OWNER_ONLY_DISMISS_SEVERITIES.has(String(severity || '').trim().toLowerCase());
+}
 const COMPARE_SHA_RE = /^[0-9a-f]{7,64}$/i;
 const DEFAULT_MANIFEST_MAX_ENTRIES = 300;
 const STATIC_ASSET_EXT_RE = /\.(?:svg|png|jpe?g|webp|ico|woff2?|ttf|otf|eot)$/i;
