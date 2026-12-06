@@ -95,7 +95,7 @@ export function inspectSvgContent(svgText = '') {
   const decoded = decodeBasicXmlEntities(raw);
   const violations = [];
   if (/<\s*script\b/i.test(raw) || /<\s*script\b/i.test(decoded)) {
-    violations.push('contains <script> element');
+    violations.push('contains <script> element (script element disallowed)');
   }
   if (/(?:^|[\s"'/>])on[a-z]+\s*=/i.test(raw) || /(?:^|[\s"'/>])on[a-z]+\s*=/i.test(decoded)) {
     violations.push('contains inline on*= event handler');

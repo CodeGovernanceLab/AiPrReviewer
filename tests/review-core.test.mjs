@@ -3155,17 +3155,18 @@ test('author false-positive dismissal: model-confirmed dismiss, rejected dismiss
 test('static asset deterministic checks: block malicious SVGs and skip large clean SVGs/assets without partial coverage', () => {
   // Malicious SVG cases must be blocked deterministically.
   const maliciousCases = [
-    ['script tag', '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', /<script>/],
-    ['inline event handler', '<svg onload="alert(1)"><rect width="10" height="10"/></svg>', /on\*=/],
-    ['javascript uri', '<svg><a href="javascript:alert(1)"><text>x</text></a></svg>', /javascript:/],
-    ['external href', '<svg><image href="https://evil.example/a.png"/></svg>', /external href/],
-    ['external xlink:href', '<svg><use xlink:href="http://evil.example/sprite.svg#a"/></svg>', /external href/],
-    ['foreignObject', '<svg><foreignObject width="100" height="100"><div>hi</div></foreignObject></svg>', /<foreignObject>/],
+    ['script tag', '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', 'script element'],
+    ['uppercase script tag', '<svg xmlns="http://www.w3.org/2000/svg"><SCRIPT>alert(1)</SCRIPT></svg>', 'script element'],
+    ['inline event handler', '<svg onload="alert(1)"><rect width="10" height="10"/></svg>', 'on*='],
+    ['javascript uri', '<svg><a href="javascript:alert(1)"><text>x</text></a></svg>', 'javascript:'],
+    ['external href', '<svg><image href="https://evil.example/a.png"/></svg>', 'external href'],
+    ['external xlink:href', '<svg><use xlink:href="http://evil.example/sprite.svg#a"/></svg>', 'external href'],
+    ['foreignObject', '<svg><foreignObject width="100" height="100"><div>hi</div></foreignObject></svg>', 'foreignObject'],
   ];
-  for (const [label, svg, pattern] of maliciousCases) {
+  for (const [label, svg, expectedText] of maliciousCases) {
     const scan = inspectSvgContent(svg);
     assert.equal(scan.safe, false, `${label} must be flagged unsafe`);
-    assert.match(scan.violations.join('; '), pattern);
+    assert.ok(scan.violations.join('; ').toLowerCase().includes(expectedText.toLowerCase()));
 
     const batched = buildReviewBatches([
       { filename: 'public/bad.svg', status: 'added', additions: 1, deletions: 0, patch: `+${svg}` },
