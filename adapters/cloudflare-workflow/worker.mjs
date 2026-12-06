@@ -5,7 +5,7 @@
 import { WorkflowEntrypoint } from 'cloudflare:workers';
 import { NonRetryableError } from 'cloudflare:workflows';
 import { verifyWebhookSignature, createAppJwt } from '../../packages/review-core/crypto.mjs';
-import { getInstallationToken, fetchPrHead, fetchPrContext, fetchRepoFile, postPrComment } from '../../packages/review-core/github.mjs';
+import { getInstallationToken, fetchPrHead, fetchPrContext, fetchRepoFile, postPrComment, postPrCommentIfHeadCurrent } from '../../packages/review-core/github.mjs';
 import {
   collectTrustedReviewProviders,
   reviewerProvidersFromEnv,
@@ -34,7 +34,6 @@ import {
   computeFindingId,
   isSvgPath,
   canAuthorizeDismissBatch,
-  isStaleHeadBeforePost,
   maxStaticAssetBytesFromEnv,
   hasPrimaryUnavailableForHead,
 } from '../../packages/review-core/policy.mjs';
@@ -429,10 +428,6 @@ async function handleVerifiedAuthorDismiss({
   if (!reconciled.changed) {
     return { status: 'rejected', reason: reconciled.reason };
   }
-  const latestPr = await fetchPrHead(owner, repo, prNumber, token);
-  if (isStaleHeadBeforePost(latestPr, headSha, { allowDraft: true })) {
-    return { status: 'skipped', reason: 'stale_head' };
-  }
   const body = formatReceiptComment({
     headSha,
     provider: latestReceipt.provider,
@@ -443,7 +438,18 @@ async function handleVerifiedAuthorDismiss({
     dismissal: reconciled.dismissal,
     skippedAssets,
   });
-  await postPrComment(owner, repo, prNumber, body, token);
+  const postResult = await postPrCommentIfHeadCurrent({
+    owner,
+    repo,
+    prNumber,
+    expectedHeadSha: headSha,
+    body,
+    token,
+    allowDraft: true,
+  });
+  if (!postResult.posted) {
+    return { status: 'skipped', reason: postResult.reason };
+  }
   return {
     status: 'dismissed',
     headSha,
@@ -656,10 +662,6 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
     const posted = await step.do('post-receipt-comment', async () => {
       const jwt = await createAppJwt(this.env.GITHUB_APP_ID, this.env.GITHUB_APP_PRIVATE_KEY);
       const token = await getInstallationToken(jwt, installationId);
-      const latestPr = await fetchPrHead(owner, repo, prNumber, token);
-      if (isStaleHeadBeforePost(latestPr, headSha, { allowDraft })) {
-        return { skipped: true, reason: 'stale_head' };
-      }
       const body = formatReceiptComment({
         headSha,
         provider: merged.provider,
@@ -668,7 +670,18 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
         truncated: reviewContext.truncated,
         skippedAssets,
       });
-      await postPrComment(owner, repo, prNumber, body, token);
+      const postResult = await postPrCommentIfHeadCurrent({
+        owner,
+        repo,
+        prNumber,
+        expectedHeadSha: headSha,
+        body,
+        token,
+        allowDraft,
+      });
+      if (!postResult.posted) {
+        return { skipped: true, reason: postResult.reason };
+      }
       return { skipped: false };
     });
     if (posted?.skipped) {
