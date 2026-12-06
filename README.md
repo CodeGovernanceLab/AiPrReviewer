@@ -54,6 +54,20 @@ An explicit `@<reviewer> review` mention forces that App's provider to review th
 head even when another provider has already completed. It never duplicates its own
 existing receipt.
 
+To mark verified false-positive findings as resolved on the current head without blocking
+merge gates, an authorized repository owner can comment:
+
+```text
+@<reviewer> dismiss <reason>
+@<reviewer> dismiss file:path/to/file.test.tsx <reason>
+```
+
+When `REVIEW_OWNER_LOGINS` (comma-separated logins) is set, only those non-bot logins may
+dismiss findings; otherwise only non-bot comments with GitHub `author_association=OWNER`
+are accepted. The reviewer posts an updated `ai-review-receipt:v1` bound to the same head
+SHA with the dismissed findings struck through and audit metadata recorded. Local CLI also
+supports `--dismiss "<reason>" [--file <path>]`.
+
 No API key belongs in TOML, repository variables, comments, or receipts. Keep provider
 credentials in Worker secrets or the local machine's secret store.
 
