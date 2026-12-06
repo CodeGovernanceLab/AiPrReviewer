@@ -94,7 +94,7 @@ export function inspectSvgContent(svgText = '') {
   const raw = String(svgText || '');
   const decoded = decodeBasicXmlEntities(raw);
   const violations = [];
-  if (/<\s*script\b/i.test(raw) || /<\s*script\b/i.test(decoded)) {
+  if (/<\s*(?:[a-z0-9_-]+\s*:\s*)?script\b/i.test(raw) || /<\s*(?:[a-z0-9_-]+\s*:\s*)?script\b/i.test(decoded)) {
     violations.push('contains <script> element (script element disallowed)');
   }
   if (/(?:^|[\s"'/>])on[a-z]+\s*=/i.test(raw) || /(?:^|[\s"'/>])on[a-z]+\s*=/i.test(decoded)) {
@@ -104,7 +104,7 @@ export function inspectSvgContent(svgText = '') {
   if (/javascript\s*:/i.test(raw) || /javascript:/i.test(normalizedJs)) {
     violations.push('contains javascript: URI');
   }
-  if (/<\s*foreignObject\b/i.test(raw) || /<\s*foreignObject\b/i.test(decoded)) {
+  if (/<\s*(?:[a-z0-9_-]+\s*:\s*)?foreignObject\b/i.test(raw) || /<\s*(?:[a-z0-9_-]+\s*:\s*)?foreignObject\b/i.test(decoded)) {
     violations.push('contains <foreignObject> element');
   }
   const hrefRe = /(?:^|[\s<])(?:xlink\s*:\s*)?href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
@@ -400,7 +400,7 @@ export function parseAuthorDismissRequests(commentBody = '') {
 }
 
 export function builderLoginsFromEnv(env = {}) {
-  const raw = String(env.REVIEW_BUILDER_LOGINS || env.BUILDER_LOGIN || 'cgl-agent-builder[bot]').trim();
+  const raw = String(env.REVIEW_BUILDER_LOGINS || env.BUILDER_LOGIN || '').trim();
   if (!raw) return [];
   return [...new Set(
     raw
@@ -538,6 +538,23 @@ export function reconcileModelDismissals({
     } else {
       remainingFindings.push(finding);
     }
+  }
+
+  const knownIds = new Set(activeFindings.map(f => f.id.toLowerCase()));
+  for (const finding of Array.isArray(modelVerdict?.findings) ? modelVerdict.findings : []) {
+    if (!finding || typeof finding !== 'object') continue;
+    const message = sanitizeSingleLine(finding.message || '');
+    if (!message) continue;
+    const normalized = {
+      severity: String(finding.severity || 'medium').trim().toLowerCase(),
+      file: normalizeRepoPath(finding.file || 'general') || 'general',
+      message,
+    };
+    const id = finding.id || computeFindingId(normalized);
+    const idKey = id.toLowerCase();
+    if (knownIds.has(idKey)) continue;
+    knownIds.add(idKey);
+    remainingFindings.push({ ...normalized, id });
   }
 
   const remainingBlocking = remainingFindings.some(f => (
@@ -759,6 +776,7 @@ export function selectIncrementalReview({ previousReview, compare, headSha = '' 
   return {
     previousReview: {
       headSha: previousReview.headSha,
+      ...(previousReview.updatedAt ? { updatedAt: previousReview.updatedAt } : {}),
       findings: Array.isArray(previousReview.findings) ? previousReview.findings : [],
     },
     incrementalDiffText,

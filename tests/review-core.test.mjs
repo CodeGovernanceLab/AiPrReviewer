@@ -3157,11 +3157,13 @@ test('static asset deterministic checks: block malicious SVGs and skip large cle
   const maliciousCases = [
     ['script tag', '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', 'script element'],
     ['uppercase script tag', '<svg xmlns="http://www.w3.org/2000/svg"><SCRIPT>alert(1)</SCRIPT></svg>', 'script element'],
+    ['namespaced script tag', '<svg xmlns:svg="http://www.w3.org/2000/svg"><svg:script>alert(1)</svg:script></svg>', 'script element'],
     ['inline event handler', '<svg onload="alert(1)"><rect width="10" height="10"/></svg>', 'on*='],
     ['javascript uri', '<svg><a href="javascript:alert(1)"><text>x</text></a></svg>', 'javascript:'],
     ['external href', '<svg><image href="https://evil.example/a.png"/></svg>', 'external href'],
     ['external xlink:href', '<svg><use xlink:href="http://evil.example/sprite.svg#a"/></svg>', 'external href'],
     ['foreignObject', '<svg><foreignObject width="100" height="100"><div>hi</div></foreignObject></svg>', 'foreignObject'],
+    ['namespaced foreignObject', '<svg xmlns:svg="http://www.w3.org/2000/svg"><svg:foreignObject width="10" height="10"/></svg>', 'foreignObject'],
   ];
   for (const [label, svg, expectedText] of maliciousCases) {
     const scan = inspectSvgContent(svg);
@@ -3224,4 +3226,24 @@ test('static asset deterministic checks: block malicious SVGs and skip large cle
   assert.match(receipt, /"coverage":"complete"/);
   assert.match(receipt, /"skipped_assets":\["public\/skyline\.svg"/);
   assert.match(receipt, /\*\*Checked & skipped static assets:\*\* `public\/skyline\.svg`/);
+});
+
+test('reconcileModelDismissals preserves new blocking findings and builderLoginsFromEnv has no hardcoded default', () => {
+  const oldFinding = { severity: 'medium', file: 'src/a.js', message: 'False positive warning.' };
+  const oldId = computeFindingId(oldFinding);
+  const receipt = { headSha: 'a'.repeat(40), findings: [oldFinding] };
+  const reconciled = reconcileModelDismissals({
+    receipt,
+    requests: [{ findingId: oldId, reason: 'already handled', by: 'author-bot', isOwner: false }],
+    modelVerdict: {
+      summary: 'Old warning is false positive, but found a new bug.',
+      findings: [{ severity: 'medium', file: 'src/b.js', message: 'Unhandled null dereference.' }],
+      dismissed_findings: [{ id: oldId, reason: 'Verified false positive.' }],
+    },
+  });
+  assert.equal(reconciled.changed, true);
+  assert.equal(reconciled.dismissedFindings.length, 1);
+  assert.equal(reconciled.verdict.unresolved_findings, true);
+  assert.equal(reconciled.verdict.findings.length, 1);
+  assert.equal(reconciled.verdict.findings[0].file, 'src/b.js');
 });

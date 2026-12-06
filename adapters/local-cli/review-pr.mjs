@@ -294,7 +294,7 @@ async function main() {
   const { files: rawFilesToReview } = selectFilesForIncrementalReview(ctx.files, incremental);
   const filesToReview = [];
   for (const file of rawFilesToReview) {
-    if (isSvgPath(file?.filename) && file?.status !== 'removed' && !file?.patch && typeof file?.content !== 'string') {
+    if (isSvgPath(file?.filename) && file?.status !== 'removed' && typeof file?.content !== 'string') {
       const content = await fetchRepoFile(
         owner,
         repo,
@@ -318,7 +318,7 @@ async function main() {
   const ownerLogins = ownerLoginsFromEnv(process.env);
   const builderLogins = builderLoginsFromEnv(process.env);
   const prAuthorLogin = ctx.pr?.user?.login || '';
-  const sinceTimestamp = previousReview?.updatedAt || null;
+  const sinceTimestamp = incremental?.previousReview?.updatedAt || previousReview?.updatedAt || null;
   const dismissRequests = collectAuthorDismissRequests(ctx.comments, {
     prAuthorLogin,
     ownerLogins,
