@@ -19,6 +19,11 @@ import {
   selectIncrementalReview,
   selectFilesForIncrementalReview,
   isLowRiskAutomatedPr,
+  parseDismissCommand,
+  ownerLoginsFromEnv,
+  isAuthorizedDismissOwner,
+  findLatestReceiptForHead,
+  applyDismissToReceipt,
 } from '../../packages/review-core/policy.mjs';
 import {
   buildReviewMessages,
@@ -122,6 +127,11 @@ async function checkReviewQuorum({
   }
 
   const allPrFiles = reviewPathsFromFiles(ctx.files);
+  const fileStatusList = ctx.files.map(file => ({
+    filename: file.filename,
+    status: file.status,
+    ...(file.previous_filename ? { previous_filename: file.previous_filename } : {}),
+  }));
   const { files: filesToReview } = selectFilesForIncrementalReview(ctx.files, incremental);
   const { batches, allReviewableFiles, skippedFiles, truncated } = buildReviewBatches(filesToReview);
   if (!batches.length) return { skip: true, reason: 'empty_diff' };
@@ -146,6 +156,7 @@ async function checkReviewQuorum({
     relatedFiles,
     batches,
     allReviewableFiles: allPrFiles.length ? allPrFiles : allReviewableFiles,
+    fileStatusList,
     skippedFiles,
     truncated,
     lightweight: lowRiskAutomated,
@@ -153,6 +164,71 @@ async function checkReviewQuorum({
     incrementalDiffText: incremental?.incrementalDiffText || '',
     existingProviders,
     requiredProviders,
+  };
+}
+
+async function handleOwnerDismiss({
+  env,
+  owner,
+  repo,
+  prNumber,
+  installationId,
+  headSha,
+  commentId,
+  provider,
+}) {
+  const jwt = await createAppJwt(env.GITHUB_APP_ID, env.GITHUB_APP_PRIVATE_KEY);
+  const token = await getInstallationToken(jwt, installationId);
+  const ctx = await fetchPrContext(owner, repo, prNumber, token);
+  if (shouldSkipPrState(ctx.pr, { allowDraft: true })) {
+    return { status: 'skipped', reason: 'closed' };
+  }
+  if (ctx.pr.head.sha !== headSha) {
+    return { status: 'skipped', reason: 'stale_head' };
+  }
+  const comment = (ctx.comments || []).find(c => c?.id === commentId);
+  if (!comment) {
+    return { status: 'skipped', reason: 'comment_not_found' };
+  }
+  const ownerLogins = ownerLoginsFromEnv(env);
+  if (!isAuthorizedDismissOwner(comment, { ownerLogins })) {
+    return { status: 'skipped', reason: 'unauthorized_dismiss' };
+  }
+  const cmd = parseDismissCommand(comment.body, {
+    mentionHandle: env.REVIEW_MENTION_HANDLE || '@ai-reviewer review',
+  });
+  if (!cmd) {
+    return { status: 'skipped', reason: 'invalid_dismiss_command' };
+  }
+  const latestReceipt = findLatestReceiptForHead(ctx.comments, headSha, {
+    reviewerLogin: env.REVIEWER_LOGIN || '',
+    provider,
+  });
+  const updated = applyDismissToReceipt(latestReceipt, {
+    files: cmd.files,
+    dismissedBy: comment.user.login,
+    reason: cmd.reason,
+    commentId: comment.id,
+  });
+  if (!updated.changed) {
+    return { status: 'skipped', reason: updated.reason };
+  }
+  const body = formatReceiptComment({
+    headSha,
+    provider: latestReceipt.provider,
+    model: latestReceipt.model,
+    verdict: updated.verdict,
+    truncated: latestReceipt.coverage === 'partial',
+    dismissedFindings: updated.dismissedFindings,
+    dismissal: updated.dismissal,
+  });
+  await postPrComment(owner, repo, prNumber, body, token);
+  return {
+    status: 'dismissed',
+    headSha,
+    provider: latestReceipt.provider,
+    dismissedCount: updated.dismissedFindings.length,
+    unresolved: updated.verdict.unresolved_findings,
   };
 }
 
@@ -164,11 +240,25 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
       prNumber,
       installationId,
       headSha,
+      mode = 'review',
+      commentId = null,
       eventAction = '',
       forceProvider = false,
       allowDraft = false,
     } = event.payload;
     const provider = String(this.env.AI_REVIEW_PROVIDER || 'deepseek').trim().toLowerCase();
+    if (mode === 'dismiss') {
+      return await step.do('handle-owner-dismiss', () => handleOwnerDismiss({
+        env: this.env,
+        owner,
+        repo,
+        prNumber,
+        installationId,
+        headSha,
+        commentId,
+        provider,
+      }));
+    }
     const providerRole = normalizeApiReviewerRole(this.env.AI_REVIEW_PROVIDER_ROLE || 'primary');
     const graceMinutes = fallbackGraceMinutesFromEnv(this.env);
     const syncDebounceSeconds = syncDebounceSecondsFromEnv(this.env);
@@ -226,6 +316,7 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
           batchIndex: i,
           totalBatches,
           allFiles: reviewContext.allReviewableFiles,
+          fileStatusList: reviewContext.fileStatusList || [],
           skippedFiles: reviewContext.skippedFiles || [],
           previousReview: i === 0 ? reviewContext.previousReview : null,
           incrementalDiffText: i === 0 ? reviewContext.incrementalDiffText : '',
@@ -330,6 +421,8 @@ export default {
           prNumber,
           installationId,
           headSha,
+          mode: plan.mode || 'review',
+          commentId: plan.commentId || null,
           eventAction: plan.eventAction || '',
           immediate,
           forceProvider,

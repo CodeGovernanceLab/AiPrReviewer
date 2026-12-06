@@ -30,6 +30,13 @@ import {
   selectIncrementalReview,
   selectFilesForIncrementalReview,
   isLowRiskAutomatedPr,
+  formatPrFileNameStatus,
+  summarizePrFileStatuses,
+  parseDismissCommand,
+  ownerLoginsFromEnv,
+  isAuthorizedDismissOwner,
+  findLatestReceiptForHead,
+  applyDismissToReceipt,
 } from '../packages/review-core/policy.mjs';
 import {
   isDocOnlyChange,
@@ -2728,4 +2735,230 @@ test('isLowRiskAutomatedPr detects low-risk bots/chores while preserving high-ri
     lightweight: true,
   });
   assert.doesNotMatch(lightweightMsg.user, /## Architecture & Maintainability Checklist/);
+});
+
+test('formatPrFileNameStatus formats git diff --name-status and prioritizes D/R entries', () => {
+  const files = [
+    { filename: 'src/a.ts', status: 'added' },
+    { filename: 'src/m.ts', status: 'modified' },
+    { filename: 'src/components/BenchmarkPanel.tsx', status: 'removed' },
+    { filename: 'src/components/BenchmarkPanel.test.tsx', status: 'removed' },
+    { filename: 'src/new/StrategiesPage.tsx', previous_filename: 'src/old/StrategiesPage.tsx', status: 'renamed' },
+  ];
+  const summary = summarizePrFileStatuses(files);
+  assert.deepEqual(summary, { total: 5, added: 1, modified: 1, removed: 2, renamed: 1, copied: 0 });
+
+  const full = formatPrFileNameStatus(files);
+  assert.equal(full.omitted, 0);
+  assert.match(full.text, /D\tsrc\/components\/BenchmarkPanel\.tsx/);
+  assert.match(full.text, /D\tsrc\/components\/BenchmarkPanel\.test\.tsx/);
+  assert.match(full.text, /R\tsrc\/old\/StrategiesPage\.tsx -> src\/new\/StrategiesPage\.tsx/);
+  assert.match(full.text, /A\tsrc\/a\.ts/);
+  assert.match(full.text, /M\tsrc\/m\.ts/);
+
+  // Under tight maxEntries, D and R entries are preserved ahead of A/M entries.
+  const capped = formatPrFileNameStatus(files, { maxEntries: 3 });
+  assert.equal(capped.omitted, 2);
+  assert.match(capped.text, /D\tsrc\/components\/BenchmarkPanel\.tsx/);
+  assert.match(capped.text, /D\tsrc\/components\/BenchmarkPanel\.test\.tsx/);
+  assert.match(capped.text, /R\tsrc\/old\/StrategiesPage\.tsx -> src\/new\/StrategiesPage\.tsx/);
+  assert.match(capped.text, /\.\.\. \(2 more files omitted\)/);
+});
+
+test('buildReviewMessages injects trusted file manifest calibration and untrusted name-status list', () => {
+  const messages = buildReviewMessages({
+    pr: { number: 1311, title: 'refactor: remove legacy benchmark panel', body: '' },
+    diffText: '### src/components/BenchmarkPanel.test.tsx (removed, +0/-40)\n```diff\n-test()\n```',
+    truncated: false,
+    agentsMd: '',
+    allFiles: ['src/components/BenchmarkPanel.tsx', 'src/components/BenchmarkPanel.test.tsx'],
+    fileStatusList: [
+      { filename: 'src/components/BenchmarkPanel.tsx', status: 'removed' },
+      { filename: 'src/components/BenchmarkPanel.test.tsx', status: 'removed' },
+      { filename: 'src/desk/StrategiesPage.tsx', status: 'removed' },
+      { filename: 'src/app.tsx', status: 'modified' },
+    ],
+  });
+  const boundaryIdx = messages.user.indexOf('## BEGIN UNTRUSTED_PR_CONTENT_');
+  const calibrationIdx = messages.user.indexOf('## PR File Manifest & Test Removal Calibration');
+  const manifestIdx = messages.user.indexOf('### PR File Manifest (git diff --name-status, 4 files)');
+  assert.ok(calibrationIdx >= 0 && calibrationIdx < boundaryIdx, 'calibration must stay in trusted prompt section');
+  assert.ok(manifestIdx > boundaryIdx, 'file paths must stay inside untrusted PR content boundary');
+  assert.match(messages.user, /A: 0, M: 1, D: 3, R: 0/);
+  assert.match(messages.user, /D\tsrc\/components\/BenchmarkPanel\.tsx/);
+  assert.match(messages.user, /D\tsrc\/desk\/StrategiesPage\.tsx/);
+
+  const withoutManifest = buildReviewMessages({
+    pr: { number: 1312, title: 'chore: edit', body: '' },
+    diffText: '### src/app.tsx\n+1',
+    truncated: false,
+    agentsMd: '',
+    allFiles: ['src/app.tsx'],
+  });
+  assert.doesNotMatch(withoutManifest.user, /## PR File Manifest & Test Removal Calibration/);
+});
+
+test('parseDismissCommand, owner auth, and webhook routing fail closed', () => {
+  const handle = '@qsl-opencode-reviewer review';
+  const parsedAll = parseDismissCommand(
+    '@qsl-opencode-reviewer dismiss BenchmarkPanel 已随本 PR 删除，测试随组件删除为预期行为',
+    { mentionHandle: handle }
+  );
+  assert.deepEqual(parsedAll, {
+    action: 'dismiss',
+    files: [],
+    reason: 'BenchmarkPanel 已随本 PR 删除，测试随组件删除为预期行为',
+  });
+
+  const parsedScoped = parseDismissCommand(
+    '@qsl-opencode-reviewer dismiss file:src/components/BenchmarkPanel.test.tsx file:`./src/desk/StrategiesPage.test.tsx` 组件已删除',
+    { mentionHandle: handle }
+  );
+  assert.deepEqual(parsedScoped, {
+    action: 'dismiss',
+    files: ['src/components/BenchmarkPanel.test.tsx', 'src/desk/StrategiesPage.test.tsx'],
+    reason: '组件已删除',
+  });
+
+  // Missing reason must fail closed.
+  assert.equal(parseDismissCommand('@qsl-opencode-reviewer dismiss   ', { mentionHandle: handle }), null);
+  assert.equal(parseDismissCommand('@qsl-opencode-reviewer dismiss file:a.test.ts', { mentionHandle: handle }), null);
+  assert.equal(parseDismissCommand('@other-bot dismiss some reason', { mentionHandle: handle }), null);
+
+  // Owner authorization: default requires non-bot OWNER; explicit REVIEW_OWNER_LOGINS overrides.
+  assert.equal(isAuthorizedDismissOwner({ user: { login: 'repo-owner', type: 'User' }, author_association: 'OWNER' }), true);
+  assert.equal(isAuthorizedDismissOwner({ user: { login: 'member-user', type: 'User' }, author_association: 'MEMBER' }), false);
+  assert.equal(isAuthorizedDismissOwner({ user: { login: 'contrib', type: 'User' }, author_association: 'CONTRIBUTOR' }), false);
+  assert.equal(isAuthorizedDismissOwner({ user: { login: 'helper[bot]', type: 'Bot' }, author_association: 'OWNER' }), false);
+
+  const explicitOwners = ownerLoginsFromEnv({ REVIEW_OWNER_LOGINS: 'Alice, bob' });
+  assert.deepEqual(explicitOwners, ['alice', 'bob']);
+  assert.equal(
+    isAuthorizedDismissOwner({ user: { login: 'Alice', type: 'User' }, author_association: 'MEMBER' }, { ownerLogins: explicitOwners }),
+    true
+  );
+  assert.equal(
+    isAuthorizedDismissOwner({ user: { login: 'repo-owner', type: 'User' }, author_association: 'OWNER' }, { ownerLogins: explicitOwners }),
+    false
+  );
+
+  // Webhook dispatches dismiss mode.
+  const plan = planPullRequestWebhook({
+    eventName: 'issue_comment',
+    mentionHandle: handle,
+    payload: {
+      action: 'created',
+      installation: { id: 42 },
+      repository: { owner: { login: 'Org' }, name: 'Repo' },
+      issue: { number: 1311, pull_request: {} },
+      comment: { id: 9001, body: '@qsl-opencode-reviewer dismiss false positive verified', user: { login: 'Alice' } },
+    },
+  });
+  assert.equal(plan.action, 'fetch_and_dispatch');
+  assert.equal(plan.mode, 'dismiss');
+  assert.equal(plan.commentId, 9001);
+});
+
+test('applyDismissToReceipt and formatReceiptComment resolve false positives cleanly without leaking into next re-review', () => {
+  const headSha = 'c'.repeat(40);
+  const initialBody = formatReceiptComment({
+    headSha,
+    provider: 'opencode',
+    model: 'glm-5.3',
+    truncated: false,
+    verdict: {
+      summary: 'Found deleted tests.',
+      unresolved_findings: true,
+      findings: [
+        { severity: 'medium', file: 'src/components/BenchmarkPanel.test.tsx', message: 'Tests deleted while component still exists.' },
+        { severity: 'medium', file: 'src/api/orders.ts', message: 'Missing null guard on response payload.' },
+        { severity: 'low', file: 'src/app.tsx', message: 'Consider renaming helper.' },
+      ],
+    },
+  });
+  const comments = [
+    {
+      id: 100,
+      user: { login: 'qsl-opencode-reviewer[bot]' },
+      body: initialBody,
+      created_at: '2026-12-06T08:00:00Z',
+      updated_at: '2026-12-06T08:00:00Z',
+    },
+  ];
+  const latest = findLatestReceiptForHead(comments, headSha, {
+    reviewerLogin: 'qsl-opencode-reviewer[bot]',
+    provider: 'opencode',
+  });
+  assert.ok(latest);
+  assert.equal(latest.unresolvedFindings, true);
+  assert.equal(latest.findings.length, 3);
+
+  // Scoped dismiss only clears the targeted false positive; unrelated MEDIUM keeps unresolved_findings=true.
+  const partialDismiss = applyDismissToReceipt(latest, {
+    files: ['src/components/BenchmarkPanel.test.tsx'],
+    dismissedBy: 'repo-owner',
+    reason: 'BenchmarkPanel.tsx is deleted in this PR',
+    commentId: 201,
+  });
+  assert.equal(partialDismiss.changed, true);
+  assert.equal(partialDismiss.verdict.unresolved_findings, true);
+  assert.equal(partialDismiss.dismissedFindings.length, 1);
+  assert.equal(partialDismiss.verdict.findings.length, 2);
+
+  // Full dismiss clears all blocking findings and produces a clean receipt that PrGovernance accepts.
+  const fullDismiss = applyDismissToReceipt(latest, {
+    files: [],
+    dismissedBy: 'repo-owner',
+    reason: 'Both items verified as false positives',
+    commentId: 202,
+  });
+  assert.equal(fullDismiss.changed, true);
+  assert.equal(fullDismiss.verdict.unresolved_findings, false);
+  assert.equal(fullDismiss.dismissedFindings.length, 2);
+  assert.equal(fullDismiss.verdict.findings.length, 1); // low finding retained as advisory
+
+  const dismissedBody = formatReceiptComment({
+    headSha,
+    provider: latest.provider,
+    model: latest.model,
+    truncated: latest.coverage === 'partial',
+    verdict: fullDismiss.verdict,
+    dismissedFindings: fullDismiss.dismissedFindings,
+    dismissal: fullDismiss.dismissal,
+  });
+  assert.equal(dismissedBody.match(/ai-review-receipt:v1/g)?.length, 1);
+  assert.match(dismissedBody, /"unresolved_findings":false/);
+  assert.match(dismissedBody, /"dismissed_by":"repo-owner"/);
+  assert.match(dismissedBody, /#### Dismissed False Positives/);
+  // Struck-through dismissed findings must not be parsed back as active findings on later re-reviews.
+  const reparsed = parseReceiptFindings(dismissedBody);
+  assert.deepEqual(reparsed, [{ severity: 'low', file: 'src/app.tsx', message: 'Consider renaming helper.' }]);
+
+  // Local CLI parses --dismiss options cleanly.
+  const cliArgs = parseLocalArgs([
+    '--repo', 'Org/Repo',
+    '--pr', '1311',
+    '--dismiss', 'Verified false positive',
+    '--file', 'src/components/BenchmarkPanel.test.tsx',
+    '--dismissed-by', 'repo-owner',
+  ]);
+  assert.equal(cliArgs.dismissReason, 'Verified false positive');
+  assert.deepEqual(cliArgs.dismissFiles, ['src/components/BenchmarkPanel.test.tsx']);
+  assert.equal(cliArgs.dismissedBy, 'repo-owner');
+});
+
+test('both adapters pass fileStatusList and support owner dismiss', () => {
+  const workerSource = readFileSync(
+    fileURLToPath(new URL('../adapters/cloudflare-workflow/worker.mjs', import.meta.url)),
+    'utf8'
+  );
+  const cliSource = readFileSync(
+    fileURLToPath(new URL('../adapters/local-cli/review-pr.mjs', import.meta.url)),
+    'utf8'
+  );
+  assert.match(workerSource, /fileStatusList/);
+  assert.match(workerSource, /handleOwnerDismiss/);
+  assert.match(workerSource, /applyDismissToReceipt/);
+  assert.match(cliSource, /fileStatusList/);
+  assert.match(cliSource, /applyDismissToReceipt/);
 });

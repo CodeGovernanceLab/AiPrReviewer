@@ -35,7 +35,232 @@ function extractMarkerPayload(body, marker) {
 
 const RECEIPT_FINDING_LINE_RE = /^\s*[-*]\s*\*\*\[([A-Za-z]+)\]\*\*\s*(.+?)\s*:\s*(.+)$/;
 const REVIEW_SEVERITIES = new Set(['high', 'medium', 'low']);
+const BLOCKING_SEVERITIES = new Set(['high', 'medium']);
 const COMPARE_SHA_RE = /^[0-9a-f]{7,64}$/i;
+const DEFAULT_MANIFEST_MAX_ENTRIES = 300;
+const FILE_STATUS_CODES = {
+  added: 'A',
+  modified: 'M',
+  removed: 'D',
+  renamed: 'R',
+  copied: 'C',
+  changed: 'M',
+};
+
+function sanitizeSingleLine(value) {
+  return String(value || '').replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim();
+}
+
+function normalizeRepoPath(value) {
+  return sanitizeSingleLine(value).replace(/^`+|`+$/g, '').replace(/^\.\//, '').replace(/\/+/g, '/');
+}
+
+export function summarizePrFileStatuses(files = []) {
+  const counts = { total: 0, added: 0, modified: 0, removed: 0, renamed: 0, copied: 0 };
+  for (const file of Array.isArray(files) ? files : []) {
+    const filename = sanitizeSingleLine(file?.filename);
+    if (!filename) continue;
+    counts.total += 1;
+    const status = String(file?.status || 'modified').trim().toLowerCase();
+    if (status === 'added') counts.added += 1;
+    else if (status === 'removed') counts.removed += 1;
+    else if (status === 'renamed') counts.renamed += 1;
+    else if (status === 'copied') counts.copied += 1;
+    else counts.modified += 1;
+  }
+  return counts;
+}
+
+// Formats GitHub PR file metadata as a git diff --name-status manifest.
+// Prioritizes removed (D) and renamed (R) entries when truncating large PRs so
+// reviewers can always verify whether a deleted test's component was deleted too.
+export function formatPrFileNameStatus(files = [], { maxEntries = DEFAULT_MANIFEST_MAX_ENTRIES } = {}) {
+  const counts = summarizePrFileStatuses(files);
+  const priority = [];
+  const rest = [];
+  for (const file of Array.isArray(files) ? files : []) {
+    const filename = sanitizeSingleLine(file?.filename);
+    if (!filename) continue;
+    const status = String(file?.status || 'modified').trim().toLowerCase();
+    const code = FILE_STATUS_CODES[status] || 'M';
+    const previous = sanitizeSingleLine(file?.previous_filename);
+    const line = (code === 'R' || code === 'C') && previous && previous !== filename
+      ? `${code}\t${previous} -> ${filename}`
+      : `${code}\t${filename}`;
+    if (code === 'D' || code === 'R') priority.push(line);
+    else rest.push(line);
+  }
+  const ordered = [...priority, ...rest];
+  const limit = Number.isSafeInteger(maxEntries) && maxEntries > 0 ? maxEntries : DEFAULT_MANIFEST_MAX_ENTRIES;
+  const shown = ordered.slice(0, limit);
+  const omitted = Math.max(0, ordered.length - shown.length);
+  const lines = omitted > 0 ? [...shown, `... (${omitted} more files omitted)`] : shown;
+  return {
+    text: lines.join('\n'),
+    counts,
+    total: ordered.length,
+    omitted,
+  };
+}
+
+export function extractMentionTarget(mentionHandle = '@ai-reviewer review') {
+  const raw = String(mentionHandle || '').trim();
+  const firstToken = raw.split(/\s+/)[0] || '';
+  return firstToken.startsWith('@') ? firstToken : '@ai-reviewer';
+}
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function parseDismissCommand(commentBody = '', { mentionHandle = '@ai-reviewer review' } = {}) {
+  const body = String(commentBody || '');
+  if (!body.trim()) return null;
+  const target = extractMentionTarget(mentionHandle);
+  const cmdRe = new RegExp(
+    `(?:^|\\s)${escapeRegExp(target)}\\s+(?:dismiss(?:-false-positive)?|false-positive|ack)\\b([^\\r\\n]*)`,
+    'i'
+  );
+  const match = cmdRe.exec(body);
+  if (!match) return null;
+  const rawArgs = String(match[1] || '').trim();
+  const files = [];
+  const seenFiles = new Set();
+  const remaining = rawArgs.replace(/(?:^|\s)file:(`[^`]+`|\S+)/gi, (_full, pathToken) => {
+    const cleaned = normalizeRepoPath(pathToken);
+    if (cleaned && !seenFiles.has(cleaned)) {
+      seenFiles.add(cleaned);
+      files.push(cleaned);
+    }
+    return ' ';
+  });
+  const reason = sanitizeSingleLine(remaining).slice(0, 500);
+  if (!reason) return null;
+  return { action: 'dismiss', files, reason };
+}
+
+export function ownerLoginsFromEnv(env = {}) {
+  const raw = String(env.REVIEW_OWNER_LOGINS || '').trim();
+  if (!raw) return [];
+  return [...new Set(
+    raw
+      .split(/[\s,]+/)
+      .map(login => String(login || '').trim().toLowerCase())
+      .filter(Boolean)
+  )];
+}
+
+export function isAuthorizedDismissOwner(comment, { ownerLogins = [] } = {}) {
+  const login = String(comment?.user?.login || '').trim().toLowerCase();
+  const userType = String(comment?.user?.type || '').trim().toLowerCase();
+  if (!login || userType === 'bot' || login.endsWith('[bot]')) return false;
+  const explicitOwners = (Array.isArray(ownerLogins) ? ownerLogins : [...(ownerLogins || [])])
+    .map(value => String(value || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (explicitOwners.length) {
+    return explicitOwners.includes(login);
+  }
+  return String(comment?.author_association || '').trim().toUpperCase() === 'OWNER';
+}
+
+export function findLatestReceiptForHead(
+  comments = [],
+  headSha = '',
+  { reviewerLogin = '', provider = '' } = {}
+) {
+  if (!headSha) return null;
+  const expectedLogin = String(reviewerLogin || '').trim().toLowerCase();
+  const expectedProvider = String(provider || '').trim().toLowerCase();
+  let newest = null;
+  let newestAt = -Infinity;
+  let newestId = -Infinity;
+
+  for (const comment of Array.isArray(comments) ? comments : []) {
+    if (typeof comment?.body !== 'string' || !comment.body.includes('ai-review-receipt:v1')) continue;
+    const login = String(comment?.user?.login || '').trim().toLowerCase();
+    if (expectedLogin && login !== expectedLogin) continue;
+    const payload = extractMarkerPayload(comment.body, 'ai-review-receipt:v1');
+    const review = payload?.review;
+    if (!review || review.commit_sha !== headSha) continue;
+    if (review.status && String(review.status).toLowerCase() !== 'completed') continue;
+    const receiptProvider = String(review.provider || '').trim().toLowerCase();
+    if (expectedProvider && receiptProvider !== expectedProvider) continue;
+
+    const ts = Date.parse(comment.updated_at || comment.created_at || '');
+    const rank = Number.isFinite(ts) ? ts : -Infinity;
+    const id = Number.isSafeInteger(comment?.id) ? comment.id : -Infinity;
+    if (newest && (rank < newestAt || (rank === newestAt && id < newestId))) continue;
+    newest = {
+      commentId: comment?.id ?? null,
+      provider: receiptProvider || expectedProvider || 'deepseek',
+      model: String(review.model || '').trim() || 'unknown',
+      coverage: String(review.coverage || '').trim().toLowerCase() === 'partial' ? 'partial' : 'complete',
+      unresolvedFindings: typeof review.unresolved_findings === 'boolean'
+        ? review.unresolved_findings
+        : Number(review.unresolved_findings) > 0,
+      findings: parseReceiptFindings(comment.body),
+    };
+    newestAt = rank;
+    newestId = id;
+  }
+  return newest;
+}
+
+export function applyDismissToReceipt(
+  receipt,
+  { files = [], dismissedBy = '', reason = '', commentId = null } = {}
+) {
+  if (!receipt) return { changed: false, reason: 'no_receipt_for_head' };
+  const targetFiles = new Set(
+    (Array.isArray(files) ? files : []).map(normalizeRepoPath).filter(Boolean)
+  );
+  const findings = Array.isArray(receipt.findings) ? receipt.findings : [];
+  const dismissedFindings = [];
+  const remainingFindings = [];
+
+  for (const finding of findings) {
+    const sev = String(finding?.severity || 'medium').trim().toLowerCase();
+    const file = normalizeRepoPath(finding?.file || '');
+    const isBlocking = BLOCKING_SEVERITIES.has(sev);
+    const matchesTarget = targetFiles.size === 0 || (file && targetFiles.has(file));
+    if (isBlocking && matchesTarget) {
+      dismissedFindings.push(finding);
+    } else {
+      remainingFindings.push(finding);
+    }
+  }
+
+  if (dismissedFindings.length === 0) {
+    if (!receipt.unresolvedFindings || targetFiles.size > 0) {
+      return { changed: false, reason: targetFiles.size > 0 ? 'no_matching_findings' : 'already_resolved' };
+    }
+  }
+
+  const remainingBlocking = remainingFindings.some(f => (
+    BLOCKING_SEVERITIES.has(String(f?.severity || 'medium').trim().toLowerCase())
+  ));
+  const cleanBy = sanitizeSingleLine(dismissedBy);
+  const cleanReason = sanitizeSingleLine(reason);
+  const summary = remainingBlocking
+    ? `Owner (@${cleanBy}) dismissed ${dismissedFindings.length} false-positive finding(s); remaining blocking findings still require attention.`
+    : `Owner (@${cleanBy}) verified and dismissed ${dismissedFindings.length || 'the'} false-positive finding(s) as resolved: ${cleanReason}`;
+
+  return {
+    changed: true,
+    verdict: {
+      summary,
+      unresolved_findings: remainingBlocking,
+      findings: remainingFindings,
+    },
+    dismissedFindings,
+    dismissal: {
+      by: cleanBy,
+      reason: cleanReason,
+      comment_id: commentId ?? null,
+      files: [...targetFiles],
+    },
+  };
+}
 
 // Receipts render findings as "- **[SEV]** file: message" (file usually backticked).
 export function parseReceiptFindings(body) {
@@ -716,11 +941,28 @@ export function planPullRequestWebhook({ eventName, payload, mentionHandle, fall
   if (eventName === 'issue_comment' && payload?.action === 'created' && payload?.issue?.pull_request) {
     const body = payload?.comment?.body || '';
     const login = payload?.comment?.user?.login || '';
+    const effectiveHandle = mentionHandle || '@ai-reviewer review';
+    const dismiss = parseDismissCommand(body, { mentionHandle: effectiveHandle });
+    if (dismiss) {
+      return {
+        action: 'fetch_and_dispatch',
+        mode: 'dismiss',
+        source: 'issue_comment',
+        owner,
+        repo,
+        installationId,
+        prNumber: payload.issue.number,
+        commentId: payload?.comment?.id,
+        immediate: true,
+        forceProvider: false,
+        allowDraft: true,
+      };
+    }
     const mentioned = shouldTriggerNow({
       eventName,
       action: payload.action,
       commentBody: body,
-      mentionHandle: mentionHandle || '@ai-reviewer review',
+      mentionHandle: effectiveHandle,
     });
     if (!mentioned && !isCodexQuotaComment(body, login)) {
       return { action: 'ignore', reason: 'Comment ignored' };

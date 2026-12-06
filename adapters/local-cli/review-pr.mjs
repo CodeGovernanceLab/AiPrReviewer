@@ -19,6 +19,8 @@ import {
   selectIncrementalReview,
   selectFilesForIncrementalReview,
   isLowRiskAutomatedPr,
+  findLatestReceiptForHead,
+  applyDismissToReceipt,
 } from '../../packages/review-core/policy.mjs';
 import {
   buildReviewMessages,
@@ -42,16 +44,23 @@ function normalizePrivateKeyPem(pem) {
 }
 
 export function parseArgs(argv) {
-  const args = { dryRun: false, force: false };
+  const args = { dryRun: false, force: false, dismissReason: '', dismissFiles: [], dismissedBy: '' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--repo') args.repo = argv[++i];
     else if (a === '--pr') args.pr = Number(argv[++i]);
     else if (a === '--dry-run') args.dryRun = true;
     else if (a === '--force') args.force = true;
+    else if (a === '--dismiss') args.dismissReason = String(argv[++i] || '').trim();
+    else if (a === '--file') {
+      const f = String(argv[++i] || '').trim();
+      if (f) args.dismissFiles.push(f);
+    } else if (a === '--dismissed-by') args.dismissedBy = String(argv[++i] || '').trim();
   }
   if (!args.repo || !args.repo.includes('/') || !args.pr) {
-    throw new Error('Usage: review-pr.mjs --repo <owner/name> --pr <number> [--dry-run] [--force]');
+    throw new Error(
+      'Usage: review-pr.mjs --repo <owner/name> --pr <number> [--dry-run] [--force] [--dismiss <reason> [--file <path>] [--dismissed-by <login>]]'
+    );
   }
   return args;
 }
@@ -154,6 +163,38 @@ async function main() {
   const headSha = ctx.pr.head.sha;
 
   const provider = String(process.env.AI_REVIEW_PROVIDER || 'deepseek').trim().toLowerCase();
+  if (args.dismissReason) {
+    const latestReceipt = findLatestReceiptForHead(ctx.comments, headSha, {
+      reviewerLogin: process.env.REVIEWER_LOGIN || '',
+      provider,
+    });
+    const updated = applyDismissToReceipt(latestReceipt, {
+      files: args.dismissFiles,
+      dismissedBy: args.dismissedBy || process.env.REVIEW_OWNER_LOGIN || 'owner',
+      reason: args.dismissReason,
+    });
+    if (!updated.changed) {
+      console.log(`No matching findings to dismiss (${updated.reason}).`);
+      return;
+    }
+    const body = formatReceiptComment({
+      headSha,
+      provider: latestReceipt.provider,
+      model: latestReceipt.model,
+      verdict: updated.verdict,
+      truncated: latestReceipt.coverage === 'partial',
+      dismissedFindings: updated.dismissedFindings,
+      dismissal: updated.dismissal,
+    });
+    if (args.dryRun) {
+      console.log(body);
+      return;
+    }
+    await postPrComment(owner, repo, args.pr, body, token);
+    console.log(`Posted dismissed receipt for ${args.repo}#${args.pr} at ${headSha.slice(0, 7)}`);
+    return;
+  }
+
   const role = normalizeApiReviewerRole(process.env.AI_REVIEW_PROVIDER_ROLE || 'primary');
   const reviewerProviders = reviewerProvidersFromEnv(process.env);
   const trustedLogins = trustedReviewerLogins({
@@ -254,6 +295,11 @@ async function main() {
     agentsMd: ctx.agentsMd,
     relatedFiles,
     allFiles: reviewPathsFromFiles(ctx.files).length ? reviewPathsFromFiles(ctx.files) : includedFiles,
+    fileStatusList: ctx.files.map(file => ({
+      filename: file.filename,
+      status: file.status,
+      ...(file.previous_filename ? { previous_filename: file.previous_filename } : {}),
+    })),
     skippedFiles,
     previousReview: incremental?.previousReview || null,
     incrementalDiffText: incremental?.incrementalDiffText || '',
