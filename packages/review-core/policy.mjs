@@ -41,6 +41,13 @@ export const OWNER_ONLY_DISMISS_SEVERITIES = new Set(['critical', 'high']);
 export function isOwnerOnlyDismissSeverity(severity) {
   return OWNER_ONLY_DISMISS_SEVERITIES.has(String(severity || '').trim().toLowerCase());
 }
+
+export function canAuthorizeDismissBatch(matchedFindings = [], { isOwner = false } = {}) {
+  if (isOwner) return true;
+  return !(Array.isArray(matchedFindings) ? matchedFindings : []).some(
+    f => isOwnerOnlyDismissSeverity(f?.severity),
+  );
+}
 const COMPARE_SHA_RE = /^[0-9a-f]{7,64}$/i;
 const DEFAULT_MANIFEST_MAX_ENTRIES = 300;
 const STATIC_ASSET_EXT_RE = /\.(?:svg|png|jpe?g|webp|ico|woff2?|ttf|otf|eot)$/i;

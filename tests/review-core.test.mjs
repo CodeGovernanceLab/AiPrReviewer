@@ -3250,6 +3250,7 @@ test('reconcileModelDismissals preserves new blocking findings and builderLogins
 
 import {
   isOwnerOnlyDismissSeverity,
+  canAuthorizeDismissBatch,
 } from '../packages/review-core/policy.mjs';
 
 test('formatReceiptComment emits structured max_severity and blocks non-owner critical dismissal', () => {
@@ -3293,8 +3294,9 @@ test('formatReceiptComment emits structured max_severity and blocks non-owner cr
   assert.equal(ownerApply.changed, true);
   assert.equal(ownerApply.verdict.unresolved_findings, false);
 
-  // Worker guard rejects mixed critical + medium dismissal request from non-owner.
-  const workerGuardBlocks = [critFinding, medFinding].some(f => isOwnerOnlyDismissSeverity(f.severity));
-  assert.equal(workerGuardBlocks, true);
+  // Shared adapter guard rejects mixed critical + medium dismissal request from non-owner, allows owner and medium-only.
+  assert.equal(canAuthorizeDismissBatch([critFinding, medFinding], { isOwner: false }), false);
+  assert.equal(canAuthorizeDismissBatch([medFinding], { isOwner: false }), true);
+  assert.equal(canAuthorizeDismissBatch([critFinding, medFinding], { isOwner: true }), true);
   assert.ok(medId);
 });
