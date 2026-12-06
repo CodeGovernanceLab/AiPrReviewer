@@ -7,6 +7,7 @@ const OFF = new Set(['0', 'false', 'no', 'off']);
 
 export const DEFAULT_FALLBACK_GRACE_MINUTES = 10;
 export const DEFAULT_SYNC_DEBOUNCE_SECONDS = 120;
+export const DEFAULT_PRIMARY_CIRCUIT_COOLDOWN_MINUTES = 360;
 
 export function flagEnabled(value, fallback = false) {
   if (value == null) return fallback;
@@ -94,6 +95,13 @@ export function syncDebounceSecondsFromEnv(env = {}, fallback = DEFAULT_SYNC_DEB
   return parseSyncDebounceSeconds(env.SYNC_DEBOUNCE_SECONDS, fallback);
 }
 
+export function primaryCircuitCooldownMinutesFromEnv(
+  env = {},
+  fallback = DEFAULT_PRIMARY_CIRCUIT_COOLDOWN_MINUTES
+) {
+  return parseGraceMinutes(env.PRIMARY_CIRCUIT_COOLDOWN_MINUTES, fallback);
+}
+
 function normalizeProviders(existingProviders) {
   return new Set(
     (Array.isArray(existingProviders) ? existingProviders : [])
@@ -111,6 +119,7 @@ export function planApiReviewer({
   graceMinutes = DEFAULT_FALLBACK_GRACE_MINUTES,
   waitedForFallback = false,
   stickyProvider = null,
+  primaryUnavailable = false,
 } = {}) {
   const current = String(provider || '').trim().toLowerCase();
   if (!current) throw new Error('Missing API review provider');
@@ -135,6 +144,9 @@ export function planApiReviewer({
     if (current === sticky) {
       return { run: true, waitMinutes: 0, role: normalizedRole, reason: 'sticky_provider' };
     }
+    if (primaryUnavailable && normalizedRole === 'fallback') {
+      return { run: true, waitMinutes: 0, role: normalizedRole, reason: 'fallback_after_primary_unavailable' };
+    }
     if (waitedForFallback) {
       return { run: true, waitMinutes: 0, role: normalizedRole, reason: 'fallback_after_sticky_grace' };
     }
@@ -146,6 +158,9 @@ export function planApiReviewer({
   }
 
   if (normalizedRole === 'fallback' && (requiredProviders < 2 || existing.size === 0)) {
+    if (primaryUnavailable) {
+      return { run: true, waitMinutes: 0, role: normalizedRole, reason: 'fallback_after_primary_unavailable' };
+    }
     if (waitedForFallback) {
       return { run: true, waitMinutes: 0, role: normalizedRole, reason: 'fallback_after_grace' };
     }

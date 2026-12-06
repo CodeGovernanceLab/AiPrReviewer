@@ -287,10 +287,30 @@ export function parseVerdict(rawText) {
   };
 }
 
-const NON_RETRYABLE_HTTP_STATUSES = new Set([400, 401, 403, 404]);
+const NON_RETRYABLE_HTTP_STATUSES = new Set([400, 401, 402, 403, 404]);
+const QUOTA_ERROR_RE = /\b(?:402|429|quota|allowance|billing|credit|insufficient|rate[\s_-]?limit|exhausted)\b/i;
 
 export function isNonRetryableProviderError(error) {
   return NON_RETRYABLE_HTTP_STATUSES.has(error?.status);
+}
+
+export function classifyProviderFailureReason(error) {
+  const status = Number(error?.status || 0);
+  const message = String(error?.message || '');
+  if (status === 402 || status === 429 || QUOTA_ERROR_RE.test(message)) {
+    return 'quota_exhausted';
+  }
+  if (status === 401 || status === 403) {
+    return 'auth_failed';
+  }
+  if (isNonRetryableProviderError(error)) {
+    return 'provider_rejected';
+  }
+  return 'provider_unavailable';
+}
+
+export function isQuotaExhaustedError(error) {
+  return classifyProviderFailureReason(error) === 'quota_exhausted';
 }
 
 async function runOpenAiCompatibleReview({

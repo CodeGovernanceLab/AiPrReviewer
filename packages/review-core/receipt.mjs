@@ -51,3 +51,22 @@ export function formatReceiptComment({
   }
   return lines.join('\n');
 }
+
+export function formatPrimaryUnavailableComment({
+  headSha,
+  provider = 'opencode',
+  reason = 'quota_exhausted',
+}) {
+  const normalizedProvider = String(provider || 'opencode').trim().toLowerCase() || 'opencode';
+  const normalizedReason = String(reason || 'provider_unavailable').trim().toLowerCase() || 'provider_unavailable';
+  const payload = {
+    status: 'primary_unavailable',
+    provider: normalizedProvider,
+    commit_sha: String(headSha || '').trim(),
+    reason: normalizedReason,
+  };
+  return [
+    `<!-- ai-review-status:v1 ${JSON.stringify(payload)} -->`,
+    `\`primary=${normalizedProvider}(${normalizedReason}) -> fallback=ready\``,
+  ].join('\n');
+}
