@@ -37,6 +37,14 @@ import {
   isAuthorizedDismissOwner,
   findLatestReceiptForHead,
   applyDismissToReceipt,
+  computeFindingId,
+  parseAuthorDismissRequests,
+  isAuthorizedAuthorOrOwner,
+  reconcileModelDismissals,
+  inspectSvgContent,
+  inspectStaticAsset,
+  maxStaticAssetBytesFromEnv,
+  DEFAULT_MAX_STATIC_ASSET_BYTES,
 } from '../packages/review-core/policy.mjs';
 import {
   isDocOnlyChange,
@@ -2972,7 +2980,247 @@ test('both adapters pass fileStatusList and support owner dismiss', () => {
   );
   assert.match(workerSource, /fileStatusList/);
   assert.match(workerSource, /handleOwnerDismiss/);
+  assert.match(workerSource, /handleVerifiedAuthorDismiss/);
   assert.match(workerSource, /applyDismissToReceipt/);
   assert.match(cliSource, /fileStatusList/);
   assert.match(cliSource, /applyDismissToReceipt/);
+});
+
+test('author false-positive dismissal: model-confirmed dismiss, rejected dismiss, and HIGH guardrail', () => {
+  const headSha = 'd'.repeat(40);
+  const mediumFinding = {
+    severity: 'medium',
+    file: 'src/components/LoginSkyline.tsx',
+    message: 'SVG lacks explicit color token for dark mode',
+  };
+  const highFinding = {
+    severity: 'high',
+    file: 'src/auth/verify.ts',
+    message: 'Missing HMAC signature verification on webhook handler',
+  };
+  const mediumId = computeFindingId(mediumFinding);
+  const highId = computeFindingId(highFinding);
+  assert.match(mediumId, /^F-[0-9a-f]{8}$/);
+  assert.notEqual(mediumId, highId);
+
+  // Command parsing + webhook routing to verify_dismiss mode.
+  const parsed = parseAuthorDismissRequests(
+    `ai-review: dismiss ${mediumId} LoginSkyline bundles its own palette internally\nai-review: dismiss \`${highId}\` false alarm`
+  );
+  assert.deepEqual(parsed, [
+    { findingId: mediumId, reason: 'LoginSkyline bundles its own palette internally' },
+    { findingId: highId, reason: 'false alarm' },
+  ]);
+  assert.deepEqual(parseAuthorDismissRequests('ai-review: dismiss F-12345678   '), []);
+
+  const webhookPlan = planPullRequestWebhook({
+    eventName: 'issue_comment',
+    mentionHandle: '@gdei-ai-reviewer review',
+    payload: {
+      action: 'created',
+      installation: { id: 12 },
+      repository: { owner: { login: 'Org' }, name: 'App' },
+      issue: { number: 409, pull_request: {} },
+      comment: { id: 501, body: `ai-review: dismiss ${mediumId} component supplies palette`, user: { login: 'cgl-agent-builder[bot]', type: 'Bot' } },
+    },
+  });
+  assert.equal(webhookPlan.action, 'fetch_and_dispatch');
+  assert.equal(webhookPlan.mode, 'verify_dismiss');
+
+  // Authorization: PR author, builder bot, and owner allowed; third-party rejected.
+  assert.deepEqual(
+    isAuthorizedAuthorOrOwner(
+      { user: { login: 'cgl-agent-builder[bot]', type: 'Bot' } },
+      { prAuthorLogin: 'cgl-agent-builder[bot]', ownerLogins: ['boss'], builderLogins: ['cgl-agent-builder[bot]'] }
+    ),
+    { authorized: true, isOwner: false }
+  );
+  assert.deepEqual(
+    isAuthorizedAuthorOrOwner(
+      { user: { login: 'boss', type: 'User' }, author_association: 'OWNER' },
+      { prAuthorLogin: 'cgl-agent-builder[bot]', ownerLogins: ['boss'] }
+    ),
+    { authorized: true, isOwner: true }
+  );
+  assert.deepEqual(
+    isAuthorizedAuthorOrOwner(
+      { user: { login: 'random-user', type: 'User' }, author_association: 'CONTRIBUTOR' },
+      { prAuthorLogin: 'cgl-agent-builder[bot]', ownerLogins: ['boss'], builderLogins: ['cgl-agent-builder[bot]'] }
+    ),
+    { authorized: false, isOwner: false }
+  );
+
+  const mediumReceipt = {
+    provider: 'deepseek',
+    model: 'deepseek-flash',
+    coverage: 'complete',
+    unresolvedFindings: true,
+    findings: [mediumFinding],
+  };
+
+  // Case 1: Model confirms MEDIUM false positive -> dismissed and recorded in receipt.
+  const confirmed = reconcileModelDismissals({
+    receipt: mediumReceipt,
+    requests: [{ findingId: mediumId, reason: 'Component supplies own palette', by: 'cgl-agent-builder[bot]', isOwner: false, commentId: 501 }],
+    modelVerdict: {
+      summary: 'Verified component supplies its own palette; false positive dismissed.',
+      unresolved_findings: false,
+      findings: [],
+      dismissed_findings: [{ id: mediumId, severity: 'medium', file: mediumFinding.file, message: mediumFinding.message, reason: 'Confirmed in component implementation.' }],
+    },
+  });
+  assert.equal(confirmed.changed, true);
+  assert.equal(confirmed.verdict.unresolved_findings, false);
+  assert.equal(confirmed.verdict.findings.length, 0);
+  assert.equal(confirmed.dismissedFindings.length, 1);
+  assert.equal(confirmed.dismissedFindings[0].id, mediumId);
+
+  const receiptBody = formatReceiptComment({
+    headSha,
+    provider: 'deepseek',
+    model: 'deepseek-flash',
+    verdict: confirmed.verdict,
+    dismissedFindings: confirmed.dismissedFindings,
+    dismissal: confirmed.dismissal,
+  });
+  assert.match(receiptBody, /"unresolved_findings":false/);
+  assert.match(receiptBody, /"dismissed_findings":\[/);
+  assert.match(receiptBody, new RegExp(mediumId));
+  assert.deepEqual(parseReceiptFindings(receiptBody), []);
+
+  // Case 2: Model rejects weak dismissal reason -> finding stays unresolved.
+  const rejected = reconcileModelDismissals({
+    receipt: mediumReceipt,
+    requests: [{ findingId: mediumId, reason: 'looks fine to me', by: 'cgl-agent-builder[bot]', isOwner: false, commentId: 502 }],
+    modelVerdict: {
+      summary: 'Reason not supported by code; finding remains.',
+      unresolved_findings: true,
+      findings: [mediumFinding],
+      dismissed_findings: [],
+    },
+  });
+  assert.equal(rejected.changed, false);
+  assert.equal(rejected.reason, 'dismissal_rejected_by_reviewer');
+  assert.equal(rejected.verdict.unresolved_findings, true);
+  assert.equal(rejected.verdict.findings.length, 1);
+
+  // Case 3: Non-owner author CANNOT unilaterally dismiss a HIGH finding even if model echoes it.
+  const highReceipt = {
+    provider: 'deepseek',
+    model: 'deepseek-flash',
+    coverage: 'complete',
+    unresolvedFindings: true,
+    findings: [highFinding],
+  };
+  const blockedHigh = reconcileModelDismissals({
+    receipt: highReceipt,
+    requests: [{ findingId: highId, reason: 'internal endpoint only', by: 'cgl-agent-builder[bot]', isOwner: false, commentId: 503 }],
+    modelVerdict: {
+      summary: 'Attempted dismiss.',
+      unresolved_findings: false,
+      findings: [],
+      dismissed_findings: [{ id: highId, severity: 'high', file: highFinding.file, message: highFinding.message, reason: 'model echoed' }],
+    },
+    allowHighDismissal: false,
+  });
+  assert.equal(blockedHigh.changed, false);
+  assert.equal(blockedHigh.reason, 'high_requires_owner_or_code_fix');
+  assert.deepEqual(blockedHigh.rejectedHighIds, [highId]);
+  assert.equal(blockedHigh.verdict.unresolved_findings, true);
+  assert.equal(blockedHigh.verdict.findings.length, 1);
+
+  assert.deepEqual(
+    applyDismissToReceipt(highReceipt, { files: [], dismissedBy: 'cgl-agent-builder[bot]', reason: 'ignore', allowHigh: false }),
+    { changed: false, reason: 'high_requires_owner_or_code_fix' }
+  );
+
+  // Prompt keeps author dismissal requests and replies strictly inside untrusted boundary.
+  const prompt = buildReviewMessages({
+    pr: { number: 409, title: 'feat: login skyline', body: '' },
+    diffText: '+export const ok = 1;',
+    truncated: false,
+    agentsMd: '',
+    previousReview: { headSha: 'a'.repeat(40), findings: [mediumFinding] },
+    dismissRequests: [{ findingId: mediumId, reason: 'component owns palette', by: 'cgl-agent-builder[bot]', isOwner: false }],
+    authorReplies: [{ by: 'cgl-agent-builder[bot]', isOwner: false, body: 'LoginSkyline uses embedded fills.' }],
+  });
+  const boundaryIdx = prompt.user.indexOf('## BEGIN UNTRUSTED_PR_CONTENT_');
+  assert.ok(boundaryIdx > 0);
+  assert.match(prompt.user.slice(0, boundaryIdx), /CONFIRMED FALSE POSITIVE/);
+  assert.match(prompt.user.slice(boundaryIdx), /Author False-Positive Dismissal Requests/);
+  assert.match(prompt.user.slice(boundaryIdx), new RegExp(mediumId));
+  assert.match(prompt.user.slice(boundaryIdx), /Author PR Discussion Replies/);
+});
+
+test('static asset deterministic checks: block malicious SVGs and skip large clean SVGs/assets without partial coverage', () => {
+  // Malicious SVG cases must be blocked deterministically.
+  const maliciousCases = [
+    ['script tag', '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', /<script>/],
+    ['inline event handler', '<svg onload="alert(1)"><rect width="10" height="10"/></svg>', /on\*=/],
+    ['javascript uri', '<svg><a href="javascript:alert(1)"><text>x</text></a></svg>', /javascript:/],
+    ['external href', '<svg><image href="https://evil.example/a.png"/></svg>', /external href/],
+    ['external xlink:href', '<svg><use xlink:href="http://evil.example/sprite.svg#a"/></svg>', /external href/],
+    ['foreignObject', '<svg><foreignObject width="100" height="100"><div>hi</div></foreignObject></svg>', /<foreignObject>/],
+  ];
+  for (const [label, svg, pattern] of maliciousCases) {
+    const scan = inspectSvgContent(svg);
+    assert.equal(scan.safe, false, `${label} must be flagged unsafe`);
+    assert.match(scan.violations.join('; '), pattern);
+
+    const batched = buildReviewBatches([
+      { filename: 'public/bad.svg', status: 'added', additions: 1, deletions: 0, patch: `+${svg}` },
+      { filename: 'src/app.js', status: 'modified', additions: 1, deletions: 0, patch: '+const x = 1;' },
+    ]);
+    assert.equal(batched.truncated, false);
+    assert.equal(batched.assetFindings.length, 1, `${label} should produce deterministic finding`);
+    assert.equal(batched.assetFindings[0].severity, 'high');
+    assert.equal(batched.skippedAssets.length, 0);
+  }
+
+  // Normal large SVG (> 80,000 chars batch cap) with internal #id references passes without partial coverage.
+  const largeCleanSvg = `<svg xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="sky"/></defs><use href="#sky" xlink:href="#sky"/><path d="${'M0 0 L10 10 '.repeat(8500)}"/></svg>`;
+  assert.ok(largeCleanSvg.length > 93000, 'test SVG should exceed 93KB');
+  const cleanBatched = buildReviewBatches([
+    { filename: 'public/skyline.svg', status: 'added', additions: 1, deletions: 0, patch: `+${largeCleanSvg}` },
+    { filename: 'public/logo.png', status: 'added', additions: 0, deletions: 0 },
+    { filename: 'public/hero.webp', status: 'added', additions: 0, deletions: 0 },
+    { filename: 'public/favicon.ico', status: 'added', additions: 0, deletions: 0 },
+    { filename: 'public/fonts/sans.woff2', status: 'added', additions: 0, deletions: 0 },
+    { filename: 'src/Login.tsx', status: 'modified', additions: 2, deletions: 0, patch: '+export const Login = () => null;' },
+  ]);
+  assert.equal(cleanBatched.truncated, false);
+  assert.deepEqual(cleanBatched.assetFindings, []);
+  assert.deepEqual(cleanBatched.allReviewableFiles, ['src/Login.tsx']);
+  assert.equal(cleanBatched.skippedAssets.length, 5);
+  assert.equal(cleanBatched.batches.length, 1);
+  assert.doesNotMatch(cleanBatched.batches[0].diffText, /skyline\.svg|M0 0 L10 10/);
+
+  // Configurable size limit blocks oversized assets.
+  const sizeLimited = inspectStaticAsset(
+    { filename: 'public/skyline.svg', status: 'added', content: largeCleanSvg },
+    { maxAssetBytes: 50000 }
+  );
+  assert.equal(sizeLimited.safe, false);
+  assert.equal(sizeLimited.finding.severity, 'medium');
+  assert.match(sizeLimited.finding.message, /exceeds max allowed size/);
+
+  assert.equal(maxStaticAssetBytesFromEnv({}), DEFAULT_MAX_STATIC_ASSET_BYTES);
+  assert.equal(maxStaticAssetBytesFromEnv({ MAX_STATIC_ASSET_BYTES: '1048576' }), 1048576);
+  assert.throws(() => maxStaticAssetBytesFromEnv({ MAX_STATIC_ASSET_BYTES: '0' }), /Invalid MAX_STATIC_ASSET_BYTES/);
+
+  // Unscannable SVG (patch omitted and no fetched content) fails closed.
+  const unscannable = inspectStaticAsset({ filename: 'public/opaque.svg', status: 'added', additions: 500, deletions: 0 });
+  assert.equal(unscannable.safe, false);
+  assert.equal(unscannable.finding.severity, 'high');
+
+  // Receipt lists skipped static assets cleanly without partial coverage.
+  const receipt = formatReceiptComment({
+    headSha: 'e'.repeat(40),
+    verdict: { summary: 'Clean', unresolved_findings: false, findings: [] },
+    truncated: cleanBatched.truncated,
+    skippedAssets: cleanBatched.skippedAssets,
+  });
+  assert.match(receipt, /"coverage":"complete"/);
+  assert.match(receipt, /"skipped_assets":\["public\/skyline\.svg"/);
+  assert.match(receipt, /\*\*Checked & skipped static assets:\*\* `public\/skyline\.svg`/);
 });
