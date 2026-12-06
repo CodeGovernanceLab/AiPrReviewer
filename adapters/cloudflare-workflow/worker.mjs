@@ -21,10 +21,19 @@ import {
   isLowRiskAutomatedPr,
   prFileStatusListFromFiles,
   parseDismissCommand,
+  parseAuthorDismissRequests,
   ownerLoginsFromEnv,
+  builderLoginsFromEnv,
   isAuthorizedDismissOwner,
+  isAuthorizedAuthorOrOwner,
+  collectAuthorDismissRequests,
+  collectAuthorDiscussionComments,
   findLatestReceiptForHead,
   applyDismissToReceipt,
+  reconcileModelDismissals,
+  computeFindingId,
+  isSvgPath,
+  maxStaticAssetBytesFromEnv,
   hasPrimaryUnavailableForHead,
 } from '../../packages/review-core/policy.mjs';
 import {
@@ -180,10 +189,53 @@ async function checkReviewQuorum({
 
   const allPrFiles = reviewPathsFromFiles(ctx.files);
   const fileStatusList = prFileStatusListFromFiles(ctx.files);
-  const { files: filesToReview } = selectFilesForIncrementalReview(ctx.files, incremental);
-  const { batches, allReviewableFiles, skippedFiles, truncated } = buildReviewBatches(filesToReview);
-  if (!batches.length) return { skip: true, reason: 'empty_diff' };
-  const refPaths = lowRiskAutomated ? [] : extractReferencedPaths(filesToReview, 3);
+  const { files: rawFilesToReview } = selectFilesForIncrementalReview(ctx.files, incremental);
+  const filesToReview = [];
+  for (const file of rawFilesToReview) {
+    if (isSvgPath(file?.filename) && file?.status !== 'removed' && typeof file?.content !== 'string') {
+      const content = await fetchRepoFile(
+        owner,
+        repo,
+        file.filename,
+        headSha,
+        token,
+        fetch,
+        { allowUnavailableContent: true }
+      );
+      filesToReview.push(content ? { ...file, content } : file);
+    } else {
+      filesToReview.push(file);
+    }
+  }
+  const maxAssetBytes = maxStaticAssetBytesFromEnv(env);
+  const {
+    batches,
+    allReviewableFiles,
+    skippedFiles,
+    skippedAssets,
+    assetFindings,
+    truncated,
+  } = buildReviewBatches(filesToReview, { maxAssetBytes });
+  if (!batches.length && !skippedAssets.length && !assetFindings.length) {
+    return { skip: true, reason: 'empty_diff' };
+  }
+  const ownerLogins = ownerLoginsFromEnv(env);
+  const builderLogins = builderLoginsFromEnv(env);
+  const prAuthorLogin = ctx.pr?.user?.login || '';
+  const sinceTimestamp = incremental?.previousReview?.updatedAt || previousReview?.updatedAt || null;
+  const dismissRequests = collectAuthorDismissRequests(ctx.comments, {
+    prAuthorLogin,
+    ownerLogins,
+    builderLogins,
+    sinceTimestamp,
+  });
+  const authorReplies = collectAuthorDiscussionComments(ctx.comments, {
+    prAuthorLogin,
+    ownerLogins,
+    builderLogins,
+    sinceTimestamp,
+  });
+  const refPaths = (lowRiskAutomated || !batches.length) ? [] : extractReferencedPaths(filesToReview, 3);
   const relatedFiles = [];
   for (const relPath of refPaths) {
     const content = await fetchRepoFile(
@@ -206,10 +258,14 @@ async function checkReviewQuorum({
     allReviewableFiles: allPrFiles.length ? allPrFiles : allReviewableFiles,
     fileStatusList,
     skippedFiles,
+    skippedAssets,
+    assetFindings,
     truncated,
     lightweight: lowRiskAutomated,
     previousReview: incremental?.previousReview || null,
     incrementalDiffText: incremental?.incrementalDiffText || '',
+    dismissRequests,
+    authorReplies,
     existingProviders,
     requiredProviders,
   };
@@ -280,6 +336,118 @@ async function handleOwnerDismiss({
   };
 }
 
+async function handleVerifiedAuthorDismiss({
+  env,
+  owner,
+  repo,
+  prNumber,
+  installationId,
+  headSha,
+  commentId,
+  provider,
+}) {
+  const jwt = await createAppJwt(env.GITHUB_APP_ID, env.GITHUB_APP_PRIVATE_KEY);
+  const token = await getInstallationToken(jwt, installationId);
+  const ctx = await fetchPrContext(owner, repo, prNumber, token);
+  if (shouldSkipPrState(ctx.pr, { allowDraft: true })) {
+    return { status: 'skipped', reason: 'closed' };
+  }
+  if (ctx.pr.head.sha !== headSha) {
+    return { status: 'skipped', reason: 'stale_head' };
+  }
+  const comment = (ctx.comments || []).find(c => c?.id === commentId);
+  if (!comment) {
+    return { status: 'skipped', reason: 'comment_not_found' };
+  }
+  const ownerLogins = ownerLoginsFromEnv(env);
+  const builderLogins = builderLoginsFromEnv(env);
+  const auth = isAuthorizedAuthorOrOwner(comment, {
+    prAuthorLogin: ctx.pr?.user?.login || '',
+    ownerLogins,
+    builderLogins,
+  });
+  if (!auth.authorized) {
+    return { status: 'skipped', reason: 'unauthorized_dismiss' };
+  }
+  const parsedRequests = parseAuthorDismissRequests(comment.body);
+  if (!parsedRequests.length) {
+    return { status: 'skipped', reason: 'invalid_dismiss_command' };
+  }
+  const latestReceipt = findLatestReceiptForHead(ctx.comments, headSha, {
+    reviewerLogin: env.REVIEWER_LOGIN || '',
+    provider,
+  });
+  if (!latestReceipt) {
+    return { status: 'skipped', reason: 'no_receipt_for_head' };
+  }
+  const requests = parsedRequests.map(req => ({
+    ...req,
+    by: comment.user?.login || 'author',
+    isOwner: auth.isOwner,
+    commentId: comment.id,
+  }));
+  const activeWithIds = (latestReceipt.findings || []).map(f => ({ ...f, id: computeFindingId(f) }));
+  const requestedSet = new Set(requests.map(r => r.findingId.toLowerCase()));
+  const matched = activeWithIds.filter(f => requestedSet.has(f.id.toLowerCase()));
+  if (!matched.length) {
+    return { status: 'skipped', reason: 'no_matching_findings' };
+  }
+  const hasNonHighTarget = matched.some(f => String(f.severity || '').toLowerCase() !== 'high');
+  if (!auth.isOwner && !hasNonHighTarget) {
+    return { status: 'rejected', reason: 'high_requires_owner_or_code_fix' };
+  }
+
+  const maxAssetBytes = maxStaticAssetBytesFromEnv(env);
+  const { batches, allReviewableFiles, skippedFiles, skippedAssets, truncated } = buildReviewBatches(ctx.files, { maxAssetBytes });
+  const diffText = batches.map(b => b.diffText).join('\n').slice(0, 80000);
+  const messages = buildReviewMessages({
+    pr: { number: ctx.pr.number, title: ctx.pr.title, body: ctx.pr.body || '' },
+    diffText,
+    truncated,
+    agentsMd: ctx.agentsMd || '',
+    allFiles: allReviewableFiles,
+    fileStatusList: prFileStatusListFromFiles(ctx.files),
+    skippedFiles,
+    previousReview: { headSha, findings: activeWithIds },
+    dismissRequests: requests,
+  });
+  const result = await executeReviewWithFallback({
+    env,
+    messages,
+    repo: `${owner}/${repo}`,
+    prNumber,
+    headSha,
+    crossReview: false,
+  });
+  const reconciled = reconcileModelDismissals({
+    receipt: latestReceipt,
+    requests,
+    modelVerdict: result.verdict,
+    allowHighDismissal: auth.isOwner,
+  });
+  if (!reconciled.changed) {
+    return { status: 'rejected', reason: reconciled.reason };
+  }
+  const body = formatReceiptComment({
+    headSha,
+    provider: latestReceipt.provider,
+    model: result.model || latestReceipt.model,
+    verdict: reconciled.verdict,
+    truncated: latestReceipt.coverage === 'partial',
+    dismissedFindings: reconciled.dismissedFindings,
+    dismissal: reconciled.dismissal,
+    skippedAssets,
+  });
+  await postPrComment(owner, repo, prNumber, body, token);
+  return {
+    status: 'dismissed',
+    headSha,
+    provider: latestReceipt.provider,
+    dismissedCount: reconciled.dismissedFindings.length,
+    unresolved: reconciled.verdict.unresolved_findings,
+  };
+}
+
 export class PrReviewWorkflow extends WorkflowEntrypoint {
   async run(event, step) {
     const {
@@ -297,6 +465,18 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
     const provider = String(this.env.AI_REVIEW_PROVIDER || 'deepseek').trim().toLowerCase();
     if (mode === 'dismiss') {
       return await step.do('handle-owner-dismiss', () => handleOwnerDismiss({
+        env: this.env,
+        owner,
+        repo,
+        prNumber,
+        installationId,
+        headSha,
+        commentId,
+        provider,
+      }));
+    }
+    if (mode === 'verify_dismiss') {
+      return await step.do('handle-verified-author-dismiss', () => handleVerifiedAuthorDismiss({
         env: this.env,
         owner,
         repo,
@@ -401,6 +581,8 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
           skippedFiles: reviewContext.skippedFiles || [],
           previousReview: i === 0 ? reviewContext.previousReview : null,
           incrementalDiffText: i === 0 ? reviewContext.incrementalDiffText : '',
+          dismissRequests: i === 0 ? (reviewContext.dismissRequests || []) : [],
+          authorReplies: i === 0 ? (reviewContext.authorReplies || []) : [],
           lightweight: Boolean(reviewContext.lightweight),
         });
         try {
@@ -443,7 +625,28 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
       batchResults.push(result);
     }
 
-    const merged = mergeBatchVerdicts(batchResults);
+    const assetFindings = Array.isArray(reviewContext.assetFindings) ? reviewContext.assetFindings : [];
+    const skippedAssets = Array.isArray(reviewContext.skippedAssets) ? reviewContext.skippedAssets : [];
+    const merged = batchResults.length
+      ? mergeBatchVerdicts(batchResults)
+      : {
+          verdict: {
+            summary: assetFindings.length
+              ? `Deterministic static asset check flagged ${assetFindings.length} issue(s).`
+              : `Deterministic static asset checks passed for ${skippedAssets.length} file(s); no code diff to review.`,
+            unresolved_findings: assetFindings.length > 0,
+            findings: [],
+          },
+          provider,
+          model: 'deterministic-asset-check',
+        };
+    if (assetFindings.length) {
+      merged.verdict = {
+        ...merged.verdict,
+        unresolved_findings: true,
+        findings: [...assetFindings, ...(merged.verdict.findings || [])],
+      };
+    }
 
     await step.do('post-receipt-comment', async () => {
       const jwt = await createAppJwt(this.env.GITHUB_APP_ID, this.env.GITHUB_APP_PRIVATE_KEY);
@@ -454,6 +657,7 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
         model: merged.model,
         verdict: merged.verdict,
         truncated: reviewContext.truncated,
+        skippedAssets,
       });
       await postPrComment(owner, repo, prNumber, body, token);
     });

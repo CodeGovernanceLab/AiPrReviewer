@@ -22,6 +22,12 @@ import {
   prFileStatusListFromFiles,
   findLatestReceiptForHead,
   applyDismissToReceipt,
+  ownerLoginsFromEnv,
+  builderLoginsFromEnv,
+  collectAuthorDismissRequests,
+  collectAuthorDiscussionComments,
+  isSvgPath,
+  maxStaticAssetBytesFromEnv,
 } from '../../packages/review-core/policy.mjs';
 import {
   buildReviewMessages,
@@ -285,9 +291,47 @@ async function main() {
     files: ctx.files,
     requiredProviders,
   });
-  const { files: filesToReview } = selectFilesForIncrementalReview(ctx.files, incremental);
-  const { diffText, truncated, includedFiles, skippedFiles } = buildReviewDiff(filesToReview);
-  const refPaths = lowRiskAutomated ? [] : extractReferencedPaths(filesToReview, 3);
+  const { files: rawFilesToReview } = selectFilesForIncrementalReview(ctx.files, incremental);
+  const filesToReview = [];
+  for (const file of rawFilesToReview) {
+    if (isSvgPath(file?.filename) && file?.status !== 'removed' && typeof file?.content !== 'string') {
+      const content = await fetchRepoFile(
+        owner,
+        repo,
+        file.filename,
+        headSha,
+        token,
+        fetch,
+        { allowUnavailableContent: true }
+      );
+      filesToReview.push(content ? { ...file, content } : file);
+    } else {
+      filesToReview.push(file);
+    }
+  }
+  const maxAssetBytes = maxStaticAssetBytesFromEnv(process.env);
+  const { diffText, truncated, includedFiles, skippedFiles, skippedAssets, assetFindings } = buildReviewDiff(
+    filesToReview,
+    60000,
+    { maxAssetBytes }
+  );
+  const ownerLogins = ownerLoginsFromEnv(process.env);
+  const builderLogins = builderLoginsFromEnv(process.env);
+  const prAuthorLogin = ctx.pr?.user?.login || '';
+  const sinceTimestamp = incremental?.previousReview?.updatedAt || previousReview?.updatedAt || null;
+  const dismissRequests = collectAuthorDismissRequests(ctx.comments, {
+    prAuthorLogin,
+    ownerLogins,
+    builderLogins,
+    sinceTimestamp,
+  });
+  const authorReplies = collectAuthorDiscussionComments(ctx.comments, {
+    prAuthorLogin,
+    ownerLogins,
+    builderLogins,
+    sinceTimestamp,
+  });
+  const refPaths = (lowRiskAutomated || !diffText) ? [] : extractReferencedPaths(filesToReview, 3);
   const relatedFiles = [];
   for (const relPath of refPaths) {
     const content = await fetchRepoFile(
@@ -302,27 +346,54 @@ async function main() {
     if (content) relatedFiles.push({ path: relPath, content });
   }
 
-  const messages = buildReviewMessages({
-    pr: ctx.pr,
-    diffText,
-    truncated,
-    agentsMd: ctx.agentsMd,
-    relatedFiles,
-    allFiles: reviewPathsFromFiles(ctx.files).length ? reviewPathsFromFiles(ctx.files) : includedFiles,
-    fileStatusList: prFileStatusListFromFiles(ctx.files),
-    skippedFiles,
-    previousReview: incremental?.previousReview || null,
-    incrementalDiffText: incremental?.incrementalDiffText || '',
-    lightweight: lowRiskAutomated,
-  });
+  let result;
+  if (!diffText && (skippedAssets.length > 0 || assetFindings.length > 0)) {
+    result = {
+      provider,
+      model: 'deterministic-asset-check',
+      verdict: {
+        summary: assetFindings.length
+          ? `Deterministic static asset check flagged ${assetFindings.length} issue(s).`
+          : `Deterministic static asset checks passed for ${skippedAssets.length} file(s); no code diff to review.`,
+        unresolved_findings: assetFindings.length > 0,
+        findings: assetFindings,
+      },
+    };
+  } else {
+    const messages = buildReviewMessages({
+      pr: ctx.pr,
+      diffText,
+      truncated,
+      agentsMd: ctx.agentsMd,
+      relatedFiles,
+      allFiles: reviewPathsFromFiles(ctx.files).length ? reviewPathsFromFiles(ctx.files) : includedFiles,
+      fileStatusList: prFileStatusListFromFiles(ctx.files),
+      skippedFiles,
+      previousReview: incremental?.previousReview || null,
+      incrementalDiffText: incremental?.incrementalDiffText || '',
+      dismissRequests,
+      authorReplies,
+      lightweight: lowRiskAutomated,
+    });
 
-  const result = await executeReviewWithFallback({
-    env: process.env,
-    messages,
-    repo: args.repo.toLowerCase(),
-    prNumber: args.pr,
-    headSha,
-  });
+    result = await executeReviewWithFallback({
+      env: process.env,
+      messages,
+      repo: args.repo.toLowerCase(),
+      prNumber: args.pr,
+      headSha,
+    });
+    if (assetFindings.length) {
+      result = {
+        ...result,
+        verdict: {
+          ...result.verdict,
+          unresolved_findings: true,
+          findings: [...assetFindings, ...(result.verdict.findings || [])],
+        },
+      };
+    }
+  }
 
   const body = formatReceiptComment({
     headSha,
@@ -330,6 +401,7 @@ async function main() {
     model: result.model,
     verdict: result.verdict,
     truncated,
+    skippedAssets,
   });
   if (args.dryRun) {
     console.log(body);

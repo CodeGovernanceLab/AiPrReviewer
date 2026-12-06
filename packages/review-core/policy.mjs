@@ -33,11 +33,175 @@ function extractMarkerPayload(body, marker) {
   }
 }
 
-const RECEIPT_FINDING_LINE_RE = /^\s*[-*]\s*\*\*\[([A-Za-z]+)\]\*\*\s*(.+?)\s*:\s*(.+)$/;
+const RECEIPT_FINDING_LINE_RE = /^\s*[-*]\s*\*\*\[([A-Za-z]+)\]\*\*\s*(.+?)(?:\s*\(`?(F-[0-9a-f]{8})`?\))?\s*:\s*(.+)$/i;
 const REVIEW_SEVERITIES = new Set(['high', 'medium', 'low']);
 const BLOCKING_SEVERITIES = new Set(['high', 'medium']);
 const COMPARE_SHA_RE = /^[0-9a-f]{7,64}$/i;
 const DEFAULT_MANIFEST_MAX_ENTRIES = 300;
+const STATIC_ASSET_EXT_RE = /\.(?:svg|png|jpe?g|webp|ico|woff2?|ttf|otf|eot)$/i;
+const SVG_EXT_RE = /\.svg$/i;
+export const DEFAULT_MAX_STATIC_ASSET_BYTES = 512 * 1024;
+const AUTHOR_DISMISS_LINE_RE = /^\s*ai-review\s*:\s*dismiss\s+`?([A-Za-z0-9_.:-]+)`?\s+(.+)$/i;
+const utf8Encoder = new TextEncoder();
+
+export function computeFindingId(finding = {}) {
+  const sev = String(finding?.severity || 'medium').trim().toLowerCase();
+  const file = normalizeRepoPath(finding?.file || 'general').toLowerCase() || 'general';
+  const msg = sanitizeSingleLine(finding?.message || '').toLowerCase();
+  const input = `${sev}|${file}|${msg}`;
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `F-${hash.toString(16).padStart(8, '0')}`;
+}
+
+export function maxStaticAssetBytesFromEnv(env = {}, fallback = DEFAULT_MAX_STATIC_ASSET_BYTES) {
+  const raw = env?.MAX_STATIC_ASSET_BYTES;
+  if (raw == null || String(raw).trim() === '') return fallback;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 1) {
+    throw new Error(`Invalid MAX_STATIC_ASSET_BYTES: ${raw}`);
+  }
+  return Math.trunc(parsed);
+}
+
+export function isStaticAssetPath(filename = '') {
+  return STATIC_ASSET_EXT_RE.test(String(filename || '').trim());
+}
+
+export function isSvgPath(filename = '') {
+  return SVG_EXT_RE.test(String(filename || '').trim());
+}
+
+function decodeBasicXmlEntities(text) {
+  return String(text || '')
+    .replace(/&#x([0-9a-f]+);?/gi, (_m, hex) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#([0-9]+);?/g, (_m, dec) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&colon;/gi, ':')
+    .replace(/&tab;/gi, '\t')
+    .replace(/&newline;/gi, '\n');
+}
+
+export function inspectSvgContent(svgText = '') {
+  const raw = String(svgText || '');
+  const decoded = decodeBasicXmlEntities(raw);
+  const violations = [];
+  if (/<\s*(?:[a-z0-9_-]+\s*:\s*)?script\b/i.test(raw) || /<\s*(?:[a-z0-9_-]+\s*:\s*)?script\b/i.test(decoded)) {
+    violations.push('contains <script> element (script element disallowed)');
+  }
+  if (/(?:^|[\s"'/>])on[a-z]+\s*=/i.test(raw) || /(?:^|[\s"'/>])on[a-z]+\s*=/i.test(decoded)) {
+    violations.push('contains inline on*= event handler');
+  }
+  const normalizedJs = decoded.replace(/[\u0000-\u0020]+/g, '');
+  if (/javascript\s*:/i.test(raw) || /javascript:/i.test(normalizedJs)) {
+    violations.push('contains javascript: URI');
+  }
+  if (/<\s*(?:[a-z0-9_-]+\s*:\s*)?foreignObject\b/i.test(raw) || /<\s*(?:[a-z0-9_-]+\s*:\s*)?foreignObject\b/i.test(decoded)) {
+    violations.push('contains <foreignObject> element');
+  }
+  const hrefRe = /(?:^|[\s<])(?:xlink\s*:\s*)?href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
+  let hasExternalHref = false;
+  for (const source of [raw, decoded]) {
+    hrefRe.lastIndex = 0;
+    let match;
+    while ((match = hrefRe.exec(source)) !== null) {
+      const val = String(match[1] ?? match[2] ?? match[3] ?? '').trim();
+      if (val && !val.startsWith('#')) {
+        hasExternalHref = true;
+        break;
+      }
+    }
+    if (hasExternalHref) break;
+  }
+  if (hasExternalHref) {
+    violations.push('contains external href/xlink:href reference');
+  }
+  return { safe: violations.length === 0, violations };
+}
+
+function extractAddedPatchText(patch = '') {
+  const lines = [];
+  for (const line of String(patch || '').split('\n')) {
+    if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@')) continue;
+    if (line.startsWith('+') || line.startsWith(' ')) {
+      lines.push(line.slice(1));
+    }
+  }
+  return lines.join('\n');
+}
+
+export function inspectStaticAsset(file = {}, { maxAssetBytes = DEFAULT_MAX_STATIC_ASSET_BYTES } = {}) {
+  const filename = String(file?.filename || '').trim();
+  if (!filename || !isStaticAssetPath(filename)) {
+    return { isAsset: false };
+  }
+  const status = String(file?.status || 'modified').trim().toLowerCase();
+  if (status === 'removed') {
+    return { isAsset: true, safe: true, skipped: true, kind: isSvgPath(filename) ? 'svg-asset' : 'binary-asset' };
+  }
+  const limit = Number.isFinite(maxAssetBytes) && maxAssetBytes > 0
+    ? Math.trunc(maxAssetBytes)
+    : DEFAULT_MAX_STATIC_ASSET_BYTES;
+  const hasContent = typeof file?.content === 'string';
+  const hasPatch = typeof file?.patch === 'string' && file.patch.length > 0;
+  const textForScan = hasContent ? file.content : (hasPatch ? extractAddedPatchText(file.patch) : '');
+  const measuredBytes = Number.isFinite(file?.size) && file.size >= 0
+    ? Math.trunc(file.size)
+    : (textForScan ? utf8Encoder.encode(textForScan).length : 0);
+
+  if (measuredBytes > limit) {
+    return {
+      isAsset: true,
+      safe: false,
+      skipped: false,
+      finding: {
+        severity: 'medium',
+        file: filename,
+        message: `Static asset exceeds max allowed size (${measuredBytes} bytes > ${limit} bytes limit).`,
+      },
+    };
+  }
+
+  if (isSvgPath(filename)) {
+    const isEmptyOrRename = status === 'renamed' && (file.additions ?? 0) === 0 && (file.deletions ?? 0) === 0;
+    if (!hasContent && !hasPatch && !isEmptyOrRename) {
+      return {
+        isAsset: true,
+        safe: false,
+        skipped: false,
+        finding: {
+          severity: 'high',
+          file: filename,
+          message: 'SVG asset content unavailable for deterministic security scan; verify file size and contents.',
+        },
+      };
+    }
+    const scan = inspectSvgContent(textForScan);
+    if (!scan.safe) {
+      return {
+        isAsset: true,
+        safe: false,
+        skipped: false,
+        finding: {
+          severity: 'high',
+          file: filename,
+          message: `Unsafe SVG asset blocked by deterministic check: ${scan.violations.join('; ')}.`,
+        },
+      };
+    }
+    return { isAsset: true, safe: true, skipped: true, kind: 'svg-asset' };
+  }
+
+  return { isAsset: true, safe: true, skipped: true, kind: 'binary-asset' };
+}
 const FILE_STATUS_CODES = {
   added: 'A',
   modified: 'M',
@@ -218,9 +382,232 @@ export function findLatestReceiptForHead(
   return newest;
 }
 
+export function parseAuthorDismissRequests(commentBody = '') {
+  const requests = [];
+  const seen = new Set();
+  for (const line of String(commentBody || '').split(/\r?\n/)) {
+    const match = AUTHOR_DISMISS_LINE_RE.exec(line);
+    if (!match) continue;
+    const findingId = String(match[1] || '').trim().replace(/^`+|`+$/g, '');
+    const reason = sanitizeSingleLine(match[2] || '').slice(0, 500);
+    if (!findingId || !reason) continue;
+    const key = findingId.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    requests.push({ findingId, reason });
+  }
+  return requests;
+}
+
+export function builderLoginsFromEnv(env = {}) {
+  const raw = String(env.REVIEW_BUILDER_LOGINS || env.BUILDER_LOGIN || '').trim();
+  if (!raw) return [];
+  return [...new Set(
+    raw
+      .split(/[\s,]+/)
+      .map(login => String(login || '').trim().toLowerCase())
+      .filter(Boolean)
+  )];
+}
+
+export function isAuthorizedAuthorOrOwner(
+  comment,
+  { prAuthorLogin = '', ownerLogins = [], builderLogins = [] } = {}
+) {
+  if (isAuthorizedDismissOwner(comment, { ownerLogins })) {
+    return { authorized: true, isOwner: true };
+  }
+  const login = String(comment?.user?.login || '').trim().toLowerCase();
+  if (!login) return { authorized: false, isOwner: false };
+  const prAuthor = String(prAuthorLogin || '').trim().toLowerCase();
+  if (prAuthor && login === prAuthor) {
+    return { authorized: true, isOwner: false };
+  }
+  const builders = (Array.isArray(builderLogins) ? builderLogins : [...(builderLogins || [])])
+    .map(v => String(v || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (builders.includes(login)) {
+    return { authorized: true, isOwner: false };
+  }
+  return { authorized: false, isOwner: false };
+}
+
+export function collectAuthorDismissRequests(
+  comments = [],
+  { prAuthorLogin = '', ownerLogins = [], builderLogins = [], sinceTimestamp = null } = {}
+) {
+  const cutoff = sinceTimestamp ? Date.parse(sinceTimestamp) : NaN;
+  const collected = [];
+  for (const comment of Array.isArray(comments) ? comments : []) {
+    const body = typeof comment?.body === 'string' ? comment.body : '';
+    if (!body) continue;
+    const ts = Date.parse(comment?.updated_at || comment?.created_at || '');
+    if (Number.isFinite(cutoff) && Number.isFinite(ts) && ts < cutoff) continue;
+    const auth = isAuthorizedAuthorOrOwner(comment, { prAuthorLogin, ownerLogins, builderLogins });
+    if (!auth.authorized) continue;
+    const parsed = parseAuthorDismissRequests(body);
+    for (const req of parsed) {
+      collected.push({
+        findingId: req.findingId,
+        reason: req.reason,
+        by: sanitizeSingleLine(comment?.user?.login || ''),
+        isOwner: auth.isOwner,
+        commentId: comment?.id ?? null,
+      });
+    }
+  }
+  return collected;
+}
+
+export function collectAuthorDiscussionComments(
+  comments = [],
+  { prAuthorLogin = '', ownerLogins = [], builderLogins = [], sinceTimestamp = null, maxComments = 6 } = {}
+) {
+  const cutoff = sinceTimestamp ? Date.parse(sinceTimestamp) : NaN;
+  const out = [];
+  for (const comment of Array.isArray(comments) ? comments : []) {
+    const body = typeof comment?.body === 'string' ? comment.body.trim() : '';
+    if (!body) continue;
+    if (RECEIPT_MARKERS.some(m => body.includes(m)) || body.includes('agentops-state')) continue;
+    const ts = Date.parse(comment?.updated_at || comment?.created_at || '');
+    if (Number.isFinite(cutoff) && Number.isFinite(ts) && ts < cutoff) continue;
+    const auth = isAuthorizedAuthorOrOwner(comment, { prAuthorLogin, ownerLogins, builderLogins });
+    if (!auth.authorized) continue;
+    out.push({
+      by: sanitizeSingleLine(comment?.user?.login || ''),
+      isOwner: auth.isOwner,
+      body: body.slice(0, 800),
+    });
+  }
+  return out.slice(-maxComments);
+}
+
+// Reconciles model-verified dismissal decisions against the current head receipt.
+// Guardrails:
+// 1. A finding is dismissed ONLY if the review model confirms the reason holds.
+// 2. A non-owner author can NEVER unilaterally dismiss a HIGH finding on the same head.
+export function reconcileModelDismissals({
+  receipt,
+  requests = [],
+  modelVerdict = {},
+  allowHighDismissal = false,
+} = {}) {
+  if (!receipt) return { changed: false, reason: 'no_receipt_for_head' };
+  const activeFindings = (Array.isArray(receipt.findings) ? receipt.findings : []).map(f => ({
+    ...f,
+    id: f.id || computeFindingId(f),
+  }));
+  const requestedById = new Map();
+  for (const req of Array.isArray(requests) ? requests : []) {
+    const key = String(req?.findingId || '').trim().toLowerCase();
+    if (key) requestedById.set(key, req);
+  }
+  const confirmedById = new Map();
+  for (const item of Array.isArray(modelVerdict?.dismissed_findings) ? modelVerdict.dismissed_findings : []) {
+    const key = String(item?.id || '').trim().toLowerCase();
+    if (key) confirmedById.set(key, item);
+  }
+
+  const dismissedFindings = [];
+  const rejectedHighIds = [];
+  const remainingFindings = [];
+
+  for (const finding of activeFindings) {
+    const sev = String(finding.severity || 'medium').trim().toLowerCase();
+    const idKey = finding.id.toLowerCase();
+    const req = requestedById.get(idKey);
+    const confirmed = confirmedById.get(idKey);
+    if (!req) {
+      remainingFindings.push(finding);
+      continue;
+    }
+    if (sev === 'high' && !allowHighDismissal && !req.isOwner) {
+      rejectedHighIds.push(finding.id);
+      remainingFindings.push(finding);
+      continue;
+    }
+    if (confirmed) {
+      dismissedFindings.push({
+        id: finding.id,
+        severity: sev,
+        file: finding.file,
+        message: finding.message,
+        by: req.by || 'author',
+        reason: sanitizeSingleLine(confirmed.reason || req.reason),
+      });
+    } else {
+      remainingFindings.push(finding);
+    }
+  }
+
+  const knownIds = new Set(activeFindings.map(f => f.id.toLowerCase()));
+  for (const finding of Array.isArray(modelVerdict?.findings) ? modelVerdict.findings : []) {
+    if (!finding || typeof finding !== 'object') continue;
+    const message = sanitizeSingleLine(finding.message || '');
+    if (!message) continue;
+    const normalized = {
+      severity: String(finding.severity || 'medium').trim().toLowerCase(),
+      file: normalizeRepoPath(finding.file || 'general') || 'general',
+      message,
+    };
+    const id = finding.id || computeFindingId(normalized);
+    const idKey = id.toLowerCase();
+    if (knownIds.has(idKey)) continue;
+    knownIds.add(idKey);
+    remainingFindings.push({ ...normalized, id });
+  }
+
+  const remainingBlocking = remainingFindings.some(f => (
+    BLOCKING_SEVERITIES.has(String(f?.severity || 'medium').trim().toLowerCase())
+  ));
+
+  if (!dismissedFindings.length) {
+    return {
+      changed: false,
+      reason: rejectedHighIds.length ? 'high_requires_owner_or_code_fix' : 'dismissal_rejected_by_reviewer',
+      rejectedHighIds,
+      verdict: {
+        summary: sanitizeSingleLine(modelVerdict?.summary || '') || (
+          rejectedHighIds.length
+            ? `Cannot unilaterally dismiss HIGH finding(s) (${rejectedHighIds.join(', ')}); fix the code or obtain owner confirmation.`
+            : 'Reviewer could not confirm the false-positive claim; finding(s) remain unresolved.'
+        ),
+        unresolved_findings: remainingBlocking,
+        findings: remainingFindings,
+      },
+      dismissedFindings: [],
+    };
+  }
+
+  const primaryReq = requests[0] || {};
+  const summaryParts = [
+    sanitizeSingleLine(modelVerdict?.summary || '')
+      || `Reviewer verified and dismissed ${dismissedFindings.length} false-positive finding(s).`,
+  ];
+  if (rejectedHighIds.length) {
+    summaryParts.push(`HIGH finding(s) (${rejectedHighIds.join(', ')}) cannot be unilaterally dismissed by author.`);
+  }
+  return {
+    changed: true,
+    rejectedHighIds,
+    verdict: {
+      summary: summaryParts.join(' '),
+      unresolved_findings: remainingBlocking,
+      findings: remainingFindings,
+    },
+    dismissedFindings,
+    dismissal: {
+      by: sanitizeSingleLine(primaryReq.by || 'author'),
+      reason: sanitizeSingleLine(dismissedFindings.map(d => `${d.id}: ${d.reason}`).join('; ')),
+      comment_id: primaryReq.commentId ?? null,
+      verified_by_model: true,
+    },
+  };
+}
+
 export function applyDismissToReceipt(
   receipt,
-  { files = [], dismissedBy = '', reason = '', commentId = null } = {}
+  { files = [], dismissedBy = '', reason = '', commentId = null, allowHigh = true } = {}
 ) {
   if (!receipt) return { changed: false, reason: 'no_receipt_for_head' };
   const targetFiles = new Set(
@@ -229,6 +616,7 @@ export function applyDismissToReceipt(
   const findings = Array.isArray(receipt.findings) ? receipt.findings : [];
   const dismissedFindings = [];
   const remainingFindings = [];
+  let blockedHigh = false;
 
   for (const finding of findings) {
     const sev = String(finding?.severity || 'medium').trim().toLowerCase();
@@ -236,7 +624,12 @@ export function applyDismissToReceipt(
     const isBlocking = BLOCKING_SEVERITIES.has(sev);
     const matchesTarget = targetFiles.size === 0 || (file && targetFiles.has(file));
     if (isBlocking && matchesTarget) {
-      dismissedFindings.push(finding);
+      if (sev === 'high' && !allowHigh) {
+        blockedHigh = true;
+        remainingFindings.push(finding);
+      } else {
+        dismissedFindings.push(finding);
+      }
     } else {
       remainingFindings.push(finding);
     }
@@ -245,7 +638,9 @@ export function applyDismissToReceipt(
   if (dismissedFindings.length === 0) {
     return {
       changed: false,
-      reason: !receipt.unresolvedFindings ? 'already_resolved' : 'no_matching_findings',
+      reason: blockedHigh
+        ? 'high_requires_owner_or_code_fix'
+        : (!receipt.unresolvedFindings ? 'already_resolved' : 'no_matching_findings'),
     };
   }
 
@@ -275,7 +670,7 @@ export function applyDismissToReceipt(
   };
 }
 
-// Receipts render findings as "- **[SEV]** file: message" (file usually backticked).
+// Receipts render findings as "- **[SEV]** file (`F-xxxxxxxx`): message" (id optional).
 export function parseReceiptFindings(body) {
   const findings = [];
   for (const line of String(body || '').split('\n')) {
@@ -287,7 +682,7 @@ export function parseReceiptFindings(body) {
     if (file.length >= 2 && file.startsWith('`') && file.endsWith('`')) {
       file = file.slice(1, -1).trim();
     }
-    const message = match[3].trim();
+    const message = match[4].trim();
     if (!message) continue;
     findings.push({ severity, file, message });
   }
@@ -331,7 +726,11 @@ export function findPreviousReview(comments, { headSha = '', trustedLogins = [] 
     const rank = Number.isFinite(timestamp) ? timestamp : -Infinity;
     // Strictly newer wins; tied/missing timestamps use later list order.
     if (newest && rank < newestAt) continue;
-    newest = { headSha: commitSha, findings: parseReceiptFindings(comment.body) };
+    newest = {
+      headSha: commitSha,
+      findings: parseReceiptFindings(comment.body),
+      updatedAt: comment.updated_at || comment.created_at || null,
+    };
     newestAt = rank;
   }
   return newest;
@@ -377,6 +776,7 @@ export function selectIncrementalReview({ previousReview, compare, headSha = '' 
   return {
     previousReview: {
       headSha: previousReview.headSha,
+      ...(previousReview.updatedAt ? { updatedAt: previousReview.updatedAt } : {}),
       findings: Array.isArray(previousReview.findings) ? previousReview.findings : [],
     },
     incrementalDiffText,
@@ -799,10 +1199,15 @@ function formatDiffSection(file) {
 // Default 80,000 chars (~20-25k tokens) leaves ample headroom for AGENTS.md,
 // related files, and prompt framing within 128k+ context providers while
 // keeping medium-sized PRs in a single cross-file batch.
-export function buildReviewBatches(files, { maxChars = 80000, maxBatches = 10 } = {}) {
+export function buildReviewBatches(
+  files,
+  { maxChars = 80000, maxBatches = 10, maxAssetBytes = DEFAULT_MAX_STATIC_ASSET_BYTES } = {}
+) {
   const batches = [];
   const allReviewableFiles = [];
   const skippedFiles = [];
+  const skippedAssets = [];
+  const assetFindings = [];
   let currentText = '';
   let currentFiles = [];
   let truncated = false;
@@ -818,6 +1223,26 @@ export function buildReviewBatches(files, { maxChars = 80000, maxBatches = 10 } 
         additions: file.additions ?? 0,
         deletions: file.deletions ?? 0,
       });
+      continue;
+    }
+
+    // Static assets (SVG, raster images, icons, fonts) are checked deterministically
+    // instead of consuming LLM diff budget or triggering partial coverage.
+    const assetCheck = inspectStaticAsset(file, { maxAssetBytes });
+    if (assetCheck.isAsset) {
+      if (assetCheck.safe) {
+        const entry = {
+          filename,
+          status: file.status || 'modified',
+          additions: file.additions ?? 0,
+          deletions: file.deletions ?? 0,
+          kind: assetCheck.kind || 'static-asset',
+        };
+        skippedFiles.push(entry);
+        skippedAssets.push(entry);
+      } else if (assetCheck.finding) {
+        assetFindings.push(assetCheck.finding);
+      }
       continue;
     }
 
@@ -883,17 +1308,22 @@ export function buildReviewBatches(files, { maxChars = 80000, maxBatches = 10 } 
     truncated = true;
   }
 
-  return { batches, allReviewableFiles, skippedFiles, truncated };
+  return { batches, allReviewableFiles, skippedFiles, skippedAssets, assetFindings, truncated };
 }
 
-export function buildReviewDiff(files, maxChars = 60000) {
-  const { batches, skippedFiles, truncated } = buildReviewBatches(files, { maxChars, maxBatches: 1 });
+export function buildReviewDiff(files, maxChars = 60000, { maxAssetBytes = DEFAULT_MAX_STATIC_ASSET_BYTES } = {}) {
+  const { batches, skippedFiles, skippedAssets, assetFindings, truncated } = buildReviewBatches(
+    files,
+    { maxChars, maxBatches: 1, maxAssetBytes }
+  );
   const first = batches[0];
   return {
     diffText: first ? first.diffText : '',
     truncated,
     includedFiles: first ? first.files : [],
     skippedFiles,
+    skippedAssets,
+    assetFindings,
   };
 }
 
@@ -1012,6 +1442,22 @@ export function planPullRequestWebhook({ eventName, payload, mentionHandle, fall
         commentId: payload?.comment?.id,
         immediate: true,
         forceProvider: false,
+        allowDraft: true,
+      };
+    }
+    const authorDismissRequests = parseAuthorDismissRequests(body);
+    if (authorDismissRequests.length > 0) {
+      return {
+        action: 'fetch_and_dispatch',
+        mode: 'verify_dismiss',
+        source: 'issue_comment',
+        owner,
+        repo,
+        installationId,
+        prNumber: payload.issue.number,
+        commentId: payload?.comment?.id,
+        immediate: true,
+        forceProvider: true,
         allowDraft: true,
       };
     }

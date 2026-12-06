@@ -1,5 +1,7 @@
 // Standard PrGovernance ai-review-receipt:v1 formatter.
 
+import { computeFindingId } from './policy.mjs';
+
 export function formatReceiptComment({
   headSha,
   provider = 'deepseek',
@@ -8,7 +10,14 @@ export function formatReceiptComment({
   truncated = false,
   dismissedFindings = [],
   dismissal = null,
+  skippedAssets = [],
 }) {
+  const effectiveDismissed = (Array.isArray(dismissedFindings) && dismissedFindings.length)
+    ? dismissedFindings
+    : (Array.isArray(verdict?.dismissed_findings) ? verdict.dismissed_findings : []);
+  const assetNames = (Array.isArray(skippedAssets) ? skippedAssets : [])
+    .map(item => (typeof item === 'string' ? item : item?.filename))
+    .filter(Boolean);
   const receipt = {
     review: {
       provider,
@@ -20,6 +29,18 @@ export function formatReceiptComment({
       ...(dismissal?.by ? { dismissed_by: dismissal.by } : {}),
       ...(dismissal?.reason ? { dismissed_reason: dismissal.reason } : {}),
       ...(Number.isSafeInteger(dismissal?.comment_id) ? { dismissed_comment_id: dismissal.comment_id } : {}),
+      ...(effectiveDismissed.length
+        ? {
+            dismissed_findings: effectiveDismissed.slice(0, 20).map(f => ({
+              id: f.id || computeFindingId(f),
+              severity: String(f.severity || 'medium').toLowerCase(),
+              ...(f.file ? { file: f.file } : {}),
+              ...(f.reason ? { reason: f.reason } : {}),
+              ...(f.by ? { by: f.by } : {}),
+            })),
+          }
+        : {}),
+      ...(assetNames.length ? { skipped_assets: assetNames.slice(0, 50) } : {}),
     },
   };
   const lines = [
@@ -30,23 +51,31 @@ export function formatReceiptComment({
     '',
     `**Reviewed commit:** \`${headSha.slice(0, 10)}\` · **Coverage:** ${receipt.review.coverage} · **Unresolved findings:** ${verdict.unresolved_findings}`,
   ];
+  if (assetNames.length) {
+    const shown = assetNames.slice(0, 20).map(name => `\`${name}\``).join(', ');
+    const more = assetNames.length > 20 ? ` (+${assetNames.length - 20} more)` : '';
+    lines.push('', `**Checked & skipped static assets:** ${shown}${more}`);
+  }
   if (verdict.findings.length) {
     lines.push('', '#### Findings');
     for (const f of verdict.findings.slice(0, 20)) {
       const sev = String(f.severity || 'medium').toUpperCase();
       const file = f.file ? `\`${f.file}\`` : 'general';
-      lines.push(`- **[${sev}]** ${file}: ${f.message}`);
+      const id = f.id || computeFindingId(f);
+      lines.push(`- **[${sev}]** ${file} (\`${id}\`): ${f.message}`);
     }
   }
-  if (Array.isArray(dismissedFindings) && dismissedFindings.length) {
+  if (effectiveDismissed.length) {
     lines.push('', '#### Dismissed False Positives');
     if (dismissal?.by || dismissal?.reason) {
       lines.push(`> Verified by \`@${dismissal.by || 'owner'}\`: ${dismissal.reason || ''}`);
     }
-    for (const f of dismissedFindings.slice(0, 20)) {
+    for (const f of effectiveDismissed.slice(0, 20)) {
       const sev = String(f.severity || 'medium').toUpperCase();
       const file = f.file ? `\`${f.file}\`` : 'general';
-      lines.push(`- ~~[${sev}] ${file}: ${f.message}~~`);
+      const id = f.id || computeFindingId(f);
+      const reasonSuffix = f.reason ? ` — ${f.reason}` : '';
+      lines.push(`- ~~[${sev}] ${file} (\`${id}\`): ${f.message || 'dismissed'}${reasonSuffix}~~`);
     }
   }
   return lines.join('\n');
