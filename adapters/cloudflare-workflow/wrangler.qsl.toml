@@ -9,6 +9,7 @@ DEEPSEEK_MODEL = "deepseek-flash"
 REVIEWER_LOGIN = "qsl-ai-reviewer[bot]"
 FALLBACK_GRACE_MINUTES = "10"
 REVIEW_MENTION_HANDLE = "@qsl-ai-reviewer review"
+REVIEW_OWNER_LOGINS = "Pigbibi"
 TRUSTED_REVIEWERS_JSON = '{"qsl-opencode-reviewer[bot]":["opencode"]}'
 
 [[workflows]]
