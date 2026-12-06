@@ -1,4 +1,5 @@
 // Minimal GitHub REST API client using fetch (Web Standard).
+import { isStaleHeadBeforePost } from './policy.mjs';
 
 const API_BASE = 'https://api.github.com';
 
@@ -157,5 +158,23 @@ export async function postPrComment(owner, repo, prNumber, body, token, fetchImp
     },
     fetchImpl
   );
+}
+
+export async function postPrCommentIfHeadCurrent({
+  owner,
+  repo,
+  prNumber,
+  expectedHeadSha,
+  body,
+  token,
+  allowDraft = true,
+  fetchImpl = fetch,
+}) {
+  const latestPr = await fetchPrHead(owner, repo, prNumber, token, fetchImpl);
+  if (isStaleHeadBeforePost(latestPr, expectedHeadSha, { allowDraft })) {
+    return { posted: false, reason: 'stale_head' };
+  }
+  const comment = await postPrComment(owner, repo, prNumber, body, token, fetchImpl);
+  return { posted: true, comment };
 }
 

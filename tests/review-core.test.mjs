@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { verifyWebhookSignature, createAppJwt, getGcpAccessToken } from '../packages/review-core/crypto.mjs';
-import { fetchPrHead, fetchPrContext, fetchRepoFile } from '../packages/review-core/github.mjs';
+import { fetchPrHead, fetchPrContext, fetchRepoFile, postPrCommentIfHeadCurrent } from '../packages/review-core/github.mjs';
 import {
   hasReceiptForHead,
   collectTrustedReviewProviders,
@@ -3251,6 +3251,7 @@ test('reconcileModelDismissals preserves new blocking findings and builderLogins
 import {
   isOwnerOnlyDismissSeverity,
   canAuthorizeDismissBatch,
+  isStaleHeadBeforePost,
 } from '../packages/review-core/policy.mjs';
 
 test('formatReceiptComment emits structured max_severity and blocks non-owner critical dismissal', () => {
@@ -3299,4 +3300,74 @@ test('formatReceiptComment emits structured max_severity and blocks non-owner cr
   assert.equal(canAuthorizeDismissBatch([medFinding], { isOwner: false }), true);
   assert.equal(canAuthorizeDismissBatch([critFinding, medFinding], { isOwner: true }), true);
   assert.ok(medId);
+});
+
+test('isStaleHeadBeforePost blocks posting when PR head moved or PR closed during LLM review', () => {
+  const head = 'a'.repeat(40);
+  const moved = 'b'.repeat(40);
+  assert.equal(isStaleHeadBeforePost({ state: 'open', draft: false, head: { sha: head } }, head), false);
+  assert.equal(isStaleHeadBeforePost({ state: 'open', draft: false, head: { sha: moved } }, head), true);
+  assert.equal(isStaleHeadBeforePost({ state: 'closed', draft: false, head: { sha: head } }, head), true);
+  assert.equal(isStaleHeadBeforePost({ state: 'open', draft: true, head: { sha: head } }, head, { allowDraft: false }), true);
+  assert.equal(isStaleHeadBeforePost(null, head), true);
+});
+
+test('postPrCommentIfHeadCurrent verifies fetchPrHead shape and skips POST on stale head or closed PR', async () => {
+  const head = 'a'.repeat(40);
+  const moved = 'b'.repeat(40);
+  const calls = [];
+  const makeFetch = (prPayload) => async (url, opts = {}) => {
+    calls.push({ url, method: opts.method || 'GET', body: opts.body });
+    if (url.endsWith('/pulls/42')) {
+      return new Response(JSON.stringify(prPayload), { status: 200 });
+    }
+    if (url.endsWith('/issues/42/comments') && opts.method === 'POST') {
+      return new Response(JSON.stringify({ id: 999 }), { status: 201 });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  // Current head posts comment.
+  const ok = await postPrCommentIfHeadCurrent({
+    owner: 'Org',
+    repo: 'App',
+    prNumber: 42,
+    expectedHeadSha: head,
+    body: 'receipt body',
+    token: 'tok',
+    allowDraft: false,
+    fetchImpl: makeFetch({ state: 'open', draft: false, head: { sha: head } }),
+  });
+  assert.equal(ok.posted, true);
+  assert.equal(calls.filter(c => c.method === 'POST').length, 1);
+
+  // Moved head skips POST.
+  calls.length = 0;
+  const stale = await postPrCommentIfHeadCurrent({
+    owner: 'Org',
+    repo: 'App',
+    prNumber: 42,
+    expectedHeadSha: head,
+    body: 'receipt body',
+    token: 'tok',
+    allowDraft: false,
+    fetchImpl: makeFetch({ state: 'open', draft: false, head: { sha: moved } }),
+  });
+  assert.deepEqual(stale, { posted: false, reason: 'stale_head' });
+  assert.equal(calls.filter(c => c.method === 'POST').length, 0);
+
+  // Closed PR skips POST.
+  calls.length = 0;
+  const closed = await postPrCommentIfHeadCurrent({
+    owner: 'Org',
+    repo: 'App',
+    prNumber: 42,
+    expectedHeadSha: head,
+    body: 'receipt body',
+    token: 'tok',
+    allowDraft: true,
+    fetchImpl: makeFetch({ state: 'closed', draft: false, head: { sha: head } }),
+  });
+  assert.deepEqual(closed, { posted: false, reason: 'stale_head' });
+  assert.equal(calls.filter(c => c.method === 'POST').length, 0);
 });

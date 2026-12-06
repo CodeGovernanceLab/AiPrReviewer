@@ -10,6 +10,7 @@ GITHUB_APP_ID = "1234567"
 REVIEWER_LOGIN = "pigbibi-opencode-reviewer[bot]"
 FALLBACK_GRACE_MINUTES = "10"
 REVIEW_MENTION_HANDLE = "@pigbibi-opencode-reviewer review"
+REVIEW_OWNER_LOGINS = "Pigbibi"
 TRUSTED_REVIEWERS_JSON = '{"pigbibi-ai-reviewer[bot]":["deepseek"]}'
 
 [[workflows]]

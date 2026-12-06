@@ -48,6 +48,12 @@ export function canAuthorizeDismissBatch(matchedFindings = [], { isOwner = false
     f => isOwnerOnlyDismissSeverity(f?.severity),
   );
 }
+
+export function isStaleHeadBeforePost(pr, expectedHeadSha, { allowDraft = true } = {}) {
+  if (!pr || !expectedHeadSha) return true;
+  if (shouldSkipPrState(pr, { allowDraft })) return true;
+  return String(pr?.head?.sha || '') !== String(expectedHeadSha);
+}
 const COMPARE_SHA_RE = /^[0-9a-f]{7,64}$/i;
 const DEFAULT_MANIFEST_MAX_ENTRIES = 300;
 const STATIC_ASSET_EXT_RE = /\.(?:svg|png|jpe?g|webp|ico|woff2?|ttf|otf|eot)$/i;
