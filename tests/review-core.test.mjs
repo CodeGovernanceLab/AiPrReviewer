@@ -31,6 +31,9 @@ import {
   selectFilesForIncrementalReview,
   isLowRiskAutomatedPr,
   shouldSkipLowRiskBotPr,
+  isBaseDriftRelevant,
+  evaluateBaseMergeCarryForward,
+  fetchBaseMergeEvidence,
   formatPrFileNameStatus,
   summarizePrFileStatuses,
   parseDismissCommand,
@@ -62,7 +65,7 @@ import {
   isNonRetryableProviderError,
   mergeBatchVerdicts,
 } from '../packages/review-core/provider.mjs';
-import { formatReceiptComment, formatFallbackUnavailableComment } from '../packages/review-core/receipt.mjs';
+import { formatReceiptComment, formatFallbackUnavailableComment, buildCarryForwardResult } from '../packages/review-core/receipt.mjs';
 import {
   DEFAULT_FALLBACK_GRACE_MINUTES,
   DEFAULT_SYNC_DEBOUNCE_SECONDS,
@@ -3610,5 +3613,171 @@ test('fallback_unavailable status comment round-trips cleanly without triggering
   assert.equal(
     hasFallbackUnavailableForHead(comments, 'd'.repeat(40), { reviewerProviders: { 'cgl-ai-reviewer[bot]': ['deepseek'] } }),
     false
+  );
+});
+
+test('evaluateBaseMergeCarryForward carries forward clean review on unrelated base merge and rejects evil or overlapping merges', async () => {
+  const prevHead = '1'.repeat(40);
+  const baseSha = '2'.repeat(40);
+  const newHead = '3'.repeat(40);
+  const oldBaseSha = '4'.repeat(40);
+  const wfSha = 'a'.repeat(40);
+  const prFiles = [{ filename: 'src/life/feature.ts', status: 'modified' }];
+  const previousReview = {
+    headSha: prevHead,
+    findings: [],
+    unresolvedFindings: false,
+    coverage: 'complete',
+    provider: 'opencode',
+  };
+  const cleanHeadCommit = { parents: [{ sha: prevHead }, { sha: baseSha }] };
+  const cleanWfFile = { filename: '.github/workflows/risk-gate.yml', status: 'modified', sha: wfSha };
+  const cleanCompare = { status: 'ahead', files: [cleanWfFile] };
+  const cleanDiff = 'diff --git a/.github/workflows/risk-gate.yml b/.github/workflows/risk-gate.yml\nindex 1111111..2222222 100644\n--- a/.github/workflows/risk-gate.yml\n+++ b/.github/workflows/risk-gate.yml\n@@ -1 +1 @@\n-old\n+new\n';
+
+  // Clean merge of unrelated workflow commit -> carries forward
+  const ok = evaluateBaseMergeCarryForward({
+    previousReview,
+    headSha: newHead,
+    headCommit: cleanHeadCommit,
+    baseSha,
+    headCompare: cleanCompare,
+    baseCompare: cleanCompare,
+    headDiff: cleanDiff,
+    baseDiff: cleanDiff,
+    prFiles,
+  });
+  assert.equal(ok.carryForward, true);
+  assert.equal(ok.fromHeadSha, prevHead);
+  assert.equal(ok.baseFilesCount, 1);
+
+  const cfRes = buildCarryForwardResult({ provider: 'opencode', fromHeadSha: prevHead, baseFilesCount: 1 });
+  assert.equal(cfRes.model, 'carry-forward');
+  assert.equal(cfRes.verdict.unresolved_findings, false);
+  assert.match(cfRes.verdict.summary, /1111111111/);
+
+  // Evil merge: mode/type flip (e.g. regular file -> symlink 120000) with identical blob SHA is rejected
+  const modeFlipDiff = cleanDiff.replace('index 1111111..2222222 100644', 'old mode 100644\nnew mode 120000\nindex 1111111..2222222');
+  assert.equal(evaluateBaseMergeCarryForward({
+    previousReview,
+    headSha: newHead,
+    headCommit: cleanHeadCommit,
+    baseSha,
+    headCompare: cleanCompare,
+    baseCompare: cleanCompare,
+    headDiff: modeFlipDiff,
+    baseDiff: cleanDiff,
+    prFiles,
+  }).carryForward, false);
+
+  // Evil merge: sneaking an extra file edit or altered blob SHA is rejected
+  const evilExtra = evaluateBaseMergeCarryForward({
+    previousReview,
+    headSha: newHead,
+    headCommit: cleanHeadCommit,
+    baseSha,
+    headCompare: { status: 'ahead', files: [cleanWfFile, { filename: 'src/life/feature.ts', status: 'modified', sha: 'b'.repeat(40) }] },
+    baseCompare: cleanCompare,
+    headDiff: cleanDiff,
+    baseDiff: cleanDiff,
+    prFiles,
+  });
+  assert.equal(evilExtra.carryForward, false);
+
+  const evilSha = evaluateBaseMergeCarryForward({
+    previousReview,
+    headSha: newHead,
+    headCommit: cleanHeadCommit,
+    baseSha,
+    headCompare: { status: 'ahead', files: [{ ...cleanWfFile, sha: 'f'.repeat(40) }] },
+    baseCompare: cleanCompare,
+    headDiff: cleanDiff,
+    baseDiff: cleanDiff,
+    prFiles,
+  });
+  assert.equal(evilSha.carryForward, false);
+
+  // Overlapping PR file, same directory, build manifest, or governance/reviewer policy -> rejected
+  for (const riskyPath of ['src/life/feature.ts', 'src/life/helper.ts', 'package.json', '.github/governance/policy.json', 'AGENTS.md', 'packages/review-core/policy.mjs', 'adapters/cloudflare-workflow/worker.mjs']) {
+    const f = { filename: riskyPath, status: 'modified', sha: wfSha };
+    const res = evaluateBaseMergeCarryForward({
+      previousReview,
+      headSha: newHead,
+      headCommit: cleanHeadCommit,
+      baseSha,
+      headCompare: { status: 'ahead', files: [f] },
+      baseCompare: { status: 'ahead', files: [f] },
+      headDiff: cleanDiff,
+      baseDiff: cleanDiff,
+      prFiles,
+    });
+    assert.equal(res.carryForward, false, `${riskyPath} must not carry forward`);
+  }
+
+  // Root-level code sibling triggers drift, while root README.md does not; missing coverage fails closed
+  assert.equal(isBaseDriftRelevant({
+    baseCompare: { status: 'ahead', files: [{ filename: 'config.js' }] },
+    prFiles: [{ filename: 'index.js' }],
+  }), true);
+  assert.equal(isBaseDriftRelevant({
+    baseCompare: { status: 'ahead', files: [{ filename: 'README.md' }] },
+    prFiles: [{ filename: 'index.js' }],
+  }), false);
+  assert.equal(isBaseDriftRelevant({
+    baseCompare: { status: 'ahead', files: [{ filename: 'package.json' }] },
+    prFiles: [{ filename: 'docs/guide.md' }],
+  }), true);
+  assert.equal(evaluateBaseMergeCarryForward({
+    previousReview: { ...previousReview, coverage: '' },
+    headSha: newHead,
+    headCommit: cleanHeadCommit,
+    baseSha,
+    headCompare: cleanCompare,
+    baseCompare: cleanCompare,
+    headDiff: cleanDiff,
+    baseDiff: cleanDiff,
+    prFiles,
+  }).carryForward, false);
+
+  // Unresolved prior review or non-merge commit -> rejected
+  assert.equal(evaluateBaseMergeCarryForward({
+    previousReview: { ...previousReview, unresolvedFindings: true },
+    headSha: newHead,
+    headCommit: cleanHeadCommit,
+    baseSha,
+    headCompare: cleanCompare,
+    baseCompare: cleanCompare,
+    headDiff: cleanDiff,
+    baseDiff: cleanDiff,
+    prFiles,
+  }).carryForward, false);
+  assert.equal(evaluateBaseMergeCarryForward({
+    previousReview,
+    headSha: newHead,
+    headCommit: { parents: [{ sha: prevHead }] },
+    baseSha,
+    headCompare: cleanCompare,
+    baseCompare: cleanCompare,
+    headDiff: cleanDiff,
+    baseDiff: cleanDiff,
+    prFiles,
+  }).carryForward, false);
+
+  // fetchBaseMergeEvidence wires commit + merge_base + both compares and unified diffs cleanly
+  const evidence = await fetchBaseMergeEvidence(
+    { owner: 'o', repo: 'r', previousHeadSha: prevHead, headSha: newHead, baseSha, token: 't' },
+    async (url, init) => {
+      const accept = init?.headers?.Accept || '';
+      if (url.endsWith(`/commits/${newHead}`)) return new Response(JSON.stringify(cleanHeadCommit), { status: 200 });
+      if (url.endsWith(`/compare/${baseSha}...${prevHead}`)) return new Response(JSON.stringify({ merge_base_commit: { sha: oldBaseSha } }), { status: 200 });
+      if (accept.includes('diff')) return new Response(cleanDiff, { status: 200 });
+      if (url.endsWith(`/compare/${oldBaseSha}...${baseSha}`)) return new Response(JSON.stringify(cleanCompare), { status: 200 });
+      if (url.endsWith(`/compare/${prevHead}...${newHead}`)) return new Response(JSON.stringify(cleanCompare), { status: 200 });
+      throw new Error(`unexpected ${url}`);
+    }
+  );
+  assert.equal(
+    evaluateBaseMergeCarryForward({ previousReview, headSha: newHead, baseSha, prFiles, ...evidence }).carryForward,
+    true
   );
 });

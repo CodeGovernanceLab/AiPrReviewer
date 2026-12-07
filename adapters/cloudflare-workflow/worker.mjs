@@ -20,6 +20,8 @@ import {
   selectFilesForIncrementalReview,
   isLowRiskAutomatedPr,
   shouldSkipLowRiskBotPr,
+  evaluateBaseMergeCarryForward,
+  fetchBaseMergeEvidence,
   prFileStatusListFromFiles,
   parseDismissCommand,
   parseAuthorDismissRequests,
@@ -74,7 +76,7 @@ import {
   primaryCircuitCooldownMinutesFromEnv,
   syncDebounceSecondsFromEnv,
 } from '../../packages/review-core/route.mjs';
-import { formatReceiptComment, formatPrimaryUnavailableComment, formatFallbackUnavailableComment, buildDeterministicNonCodeResult } from '../../packages/review-core/receipt.mjs';
+import { formatReceiptComment, formatPrimaryUnavailableComment, formatFallbackUnavailableComment, buildDeterministicNonCodeResult, buildCarryForwardResult } from '../../packages/review-core/receipt.mjs';
 
 const primaryCircuitBreaker = new Map();
 
@@ -210,6 +212,58 @@ async function checkReviewQuorum({
   });
   if (skipLowRiskBot && !forceProvider && flagEnabled(env.SKIP_LOW_RISK_BOT_PRS, false)) {
     return { skip: true, reason: 'low_risk_automated_pr' };
+  }
+
+  // Clean update-branch merge bringing in only unrelated base commits can carry
+  // forward the previous clean receipt deterministically without re-running LLMs.
+  if (!forceProvider && previousReview && previousReview.unresolvedFindings === false && previousReview.coverage === 'complete') {
+    try {
+      const evidence = await fetchBaseMergeEvidence({
+        owner,
+        repo,
+        previousHeadSha: previousReview.headSha,
+        headSha,
+        baseSha: ctx.pr?.base?.sha || '',
+        token,
+      });
+      if (evidence) {
+        const cf = evaluateBaseMergeCarryForward({
+          previousReview,
+          headSha,
+          headCommit: evidence.headCommit,
+          baseSha: ctx.pr?.base?.sha || '',
+          headCompare: evidence.headCompare,
+          baseCompare: evidence.baseCompare,
+          headDiff: evidence.headDiff,
+          baseDiff: evidence.baseDiff,
+          prFiles: ctx.files,
+        });
+        if (cf.carryForward) {
+          return {
+            skip: false,
+            carryForward: {
+              fromHeadSha: cf.fromHeadSha,
+              baseFilesCount: cf.baseFilesCount,
+            },
+            pr: { number: ctx.pr.number, title: ctx.pr.title, body: ctx.pr.body || '' },
+            agentsMd: '',
+            relatedFiles: [],
+            batches: [],
+            allReviewableFiles: [],
+            fileStatusList: [],
+            skippedFiles: [],
+            skippedAssets: [],
+            assetFindings: [],
+            truncated: false,
+            lightweight: true,
+            previousReview: null,
+            incrementalDiffText: '',
+          };
+        }
+      }
+    } catch {
+      // Fail closed: fall back to normal review on any lookup error.
+    }
   }
 
   // Re-review converges only on an ancestor previous head; rebases/force
@@ -786,14 +840,20 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
     const assetFindings = Array.isArray(reviewContext.assetFindings) ? reviewContext.assetFindings : [];
     const skippedAssets = Array.isArray(reviewContext.skippedAssets) ? reviewContext.skippedAssets : [];
     const skippedFiles = Array.isArray(reviewContext.skippedFiles) ? reviewContext.skippedFiles : [];
-    const merged = batchResults.length
-      ? mergeBatchVerdicts(batchResults)
-      : buildDeterministicNonCodeResult({
+    const merged = reviewContext.carryForward
+      ? buildCarryForwardResult({
           provider,
-          assetFindings,
-          skippedAssets,
-          skippedFiles,
-        });
+          fromHeadSha: reviewContext.carryForward.fromHeadSha,
+          baseFilesCount: reviewContext.carryForward.baseFilesCount,
+        })
+      : batchResults.length
+        ? mergeBatchVerdicts(batchResults)
+        : buildDeterministicNonCodeResult({
+            provider,
+            assetFindings,
+            skippedAssets,
+            skippedFiles,
+          });
     if (batchResults.length && assetFindings.length) {
       merged.verdict = {
         ...merged.verdict,
