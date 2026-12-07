@@ -1165,6 +1165,34 @@ export function isLowRiskAutomatedPr({ pr = {}, files = [], requiredProviders = 
   });
 }
 
+const SKIP_PROTECTED_PATH_RE = /^(?:\.github\/(?:workflows|governance)\/|governance\/|(?:\.github\/)?CODEOWNERS$)/i;
+const SINGLE_SEMVER_BUMP_RE = /\bfrom\s+v?(\d+)\.(\d+)(?:\.(\d+))?[^\s]*\s+to\s+v?(\d+)\.(\d+)(?:\.(\d+))?/i;
+
+/**
+ * Strict skip predicate for SKIP_LOW_RISK_BOT_PRS.
+ * Never skips human/builder docs/*, markdown-only, or governance pin PRs
+ * (which may still be required by PrGovernance when r0_paths is empty or by
+ * private merge gates). Only skips single-dependency Dependabot patch/minor
+ * updates (and 0.x patch-only) on non-protected paths. Fails closed.
+ */
+export function shouldSkipLowRiskBotPr({ pr = {}, files = [], requiredProviders = 1 } = {}) {
+  if (requiredProviders > 1) return false;
+  const author = String(pr?.user?.login || '').trim().toLowerCase();
+  if (author !== 'dependabot[bot]') return false;
+  if (!Array.isArray(files) || files.length === 0) return false;
+  if (files.some(f => SKIP_PROTECTED_PATH_RE.test(f?.filename || ''))) return false;
+  const title = String(pr?.title || '');
+  const m = SINGLE_SEMVER_BUMP_RE.exec(title);
+  if (!m) return false;
+  const majorFrom = Number(m[1]);
+  const minorFrom = Number(m[2]);
+  const majorTo = Number(m[4]);
+  const minorTo = Number(m[5]);
+  if (majorFrom !== majorTo) return false;
+  if (majorFrom === 0 && minorFrom !== minorTo) return false;
+  return true;
+}
+
 export function extractReferencedPaths(files, maxPaths = 3) {
   const changed = new Set(files.map(f => f.filename).filter(Boolean));
   const candidates = [];

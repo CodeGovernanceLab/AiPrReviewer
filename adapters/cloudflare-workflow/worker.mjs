@@ -19,6 +19,7 @@ import {
   selectIncrementalReview,
   selectFilesForIncrementalReview,
   isLowRiskAutomatedPr,
+  shouldSkipLowRiskBotPr,
   prFileStatusListFromFiles,
   parseDismissCommand,
   parseAuthorDismissRequests,
@@ -202,7 +203,12 @@ async function checkReviewQuorum({
     files: ctx.files,
     requiredProviders,
   });
-  if (lowRiskAutomated && !forceProvider && flagEnabled(env.SKIP_LOW_RISK_BOT_PRS, false)) {
+  const skipLowRiskBot = shouldSkipLowRiskBotPr({
+    pr: ctx.pr,
+    files: ctx.files,
+    requiredProviders,
+  });
+  if (skipLowRiskBot && !forceProvider && flagEnabled(env.SKIP_LOW_RISK_BOT_PRS, false)) {
     return { skip: true, reason: 'low_risk_automated_pr' };
   }
 
