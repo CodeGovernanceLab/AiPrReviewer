@@ -1165,24 +1165,35 @@ export function isLowRiskAutomatedPr({ pr = {}, files = [], requiredProviders = 
   });
 }
 
-const SKIP_PROTECTED_PATH_RE = /^(?:\.github\/(?:workflows|governance)\/|governance\/|(?:\.github\/)?CODEOWNERS$)/i;
-const SINGLE_SEMVER_BUMP_RE = /\bfrom\s+v?(\d+)\.(\d+)(?:\.(\d+))?[^\s]*\s+to\s+v?(\d+)\.(\d+)(?:\.(\d+))?/i;
+const SKIP_FORBIDDEN_PATH_RE = /^(?:\.github\/|governance\/|(?:docs\/)?CODEOWNERS$)/i;
+const SAFE_DEPENDENCY_FILE_RE = /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|npm-shrinkwrap\.json|pyproject\.toml|uv\.lock|poetry\.lock|Pipfile(?:\.lock)?|requirements(?:-[A-Za-z0-9_.-]+)?\.txt|Cargo\.toml|Cargo\.lock|go\.mod|go\.sum|Gemfile(?:\.lock)?|Package\.swift|Package\.resolved|build\.gradle(?:\.kts)?|libs\.versions\.toml|pom\.xml|composer\.json|composer\.lock|pubspec\.yaml|pubspec\.lock)$/;
+const STRICT_SINGLE_SEMVER_TITLE_RE = /^(?:(?:chore|build|deps)(?:\([^)]+\))?:\s*)?(?:bump|update)\s+[^\s]+(?:\s+requirement)?\s+from\s+v?(\d+)\.(\d+)(?:\.(\d+))?\s+to\s+v?(\d+)\.(\d+)(?:\.(\d+))?(?:\s+in\s+\S+)?\s*$/i;
+
+function isSafeDependencyFilePath(path) {
+  const clean = String(path || '').trim().replace(/^\.\//, '');
+  if (!clean || SKIP_FORBIDDEN_PATH_RE.test(clean)) return false;
+  return SAFE_DEPENDENCY_FILE_RE.test(clean);
+}
 
 /**
- * Strict skip predicate for SKIP_LOW_RISK_BOT_PRS.
+ * Strict fail-closed skip predicate for SKIP_LOW_RISK_BOT_PRS.
  * Never skips human/builder docs/*, markdown-only, or governance pin PRs
  * (which may still be required by PrGovernance when r0_paths is empty or by
  * private merge gates). Only skips single-dependency Dependabot patch/minor
- * updates (and 0.x patch-only) on non-protected paths. Fails closed.
+ * updates (and 0.x patch-only) whose changed files (including previous paths
+ * on rename) are strictly dependency manifests/lockfiles outside protected dirs.
  */
 export function shouldSkipLowRiskBotPr({ pr = {}, files = [], requiredProviders = 1 } = {}) {
   if (requiredProviders > 1) return false;
   const author = String(pr?.user?.login || '').trim().toLowerCase();
   if (author !== 'dependabot[bot]') return false;
   if (!Array.isArray(files) || files.length === 0) return false;
-  if (files.some(f => SKIP_PROTECTED_PATH_RE.test(f?.filename || ''))) return false;
-  const title = String(pr?.title || '');
-  const m = SINGLE_SEMVER_BUMP_RE.exec(title);
+  for (const f of files) {
+    if (!isSafeDependencyFilePath(f?.filename)) return false;
+    if (f?.previous_filename && !isSafeDependencyFilePath(f.previous_filename)) return false;
+  }
+  const title = String(pr?.title || '').trim();
+  const m = STRICT_SINGLE_SEMVER_TITLE_RE.exec(title);
   if (!m) return false;
   const majorFrom = Number(m[1]);
   const minorFrom = Number(m[2]);

@@ -2764,6 +2764,39 @@ test('shouldSkipLowRiskBotPr only skips safe single-dep Dependabot minor/patch a
     files: [{ filename: 'requirements.txt' }],
     requiredProviders: 1,
   }), true);
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump lodash from 4.17.20 to 4.17.21 in /web/app' },
+    files: [{ filename: 'web/app/package.json' }, { filename: 'web/app/package-lock.json' }],
+    requiredProviders: 1,
+  }), true);
+
+  // Non-dependency files, protected dirs (.github/, docs/CODEOWNERS), or renamed protected files -> never skip
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump lodash from 4.17.20 to 4.17.21' },
+    files: [{ filename: 'package.json' }, { filename: 'src/index.js' }],
+    requiredProviders: 1,
+  }), false);
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump pyyaml from 6.0.3 to 6.0.4 in /.github' },
+    files: [{ filename: '.github/requirements.txt' }],
+    requiredProviders: 1,
+  }), false);
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump lodash from 4.17.20 to 4.17.21' },
+    files: [{ filename: 'package.json', previous_filename: 'docs/CODEOWNERS' }],
+    requiredProviders: 1,
+  }), false);
+  // Multiple bumps in title or pre-release tags -> never skip
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump lodash from 4.17.20 to 4.17.21 and vite from 7.0.0 to 8.0.0' },
+    files: pkgFiles,
+    requiredProviders: 1,
+  }), false);
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump lodash from 4.17.20 to 4.17.21-rc.1' },
+    files: pkgFiles,
+    requiredProviders: 1,
+  }), false);
 
   // Major bump, 0.x minor bump, grouped bump, workflow path, or high-risk quorum -> never skip (fail-closed)
   assert.equal(shouldSkipLowRiskBotPr({
