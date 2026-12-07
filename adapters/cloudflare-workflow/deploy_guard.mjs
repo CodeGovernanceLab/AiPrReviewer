@@ -45,34 +45,6 @@ export const TARGET_WORKERS = Object.freeze({
     providerSecrets: ['DEEPSEEK_API_KEY'],
     providerSecretsAnyOf: UNIFIED_PROVIDER_SECRETS_ANY,
   }),
-  'qsl-opencode': Object.freeze({
-    config: 'wrangler.qsl-opencode.toml',
-    worker: 'qsl-opencode-pr-reviewer',
-    githubAppIdEnv: 'QSL_OPENCODE_GITHUB_APP_ID',
-    expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_QSL_OPENCODE',
-    providerSecrets: ['OPENCODE_API_KEY'],
-  }),
-  'gdei-opencode': Object.freeze({
-    config: 'wrangler.gdei-opencode.toml',
-    worker: 'gdei-opencode-pr-reviewer',
-    githubAppIdEnv: 'GDEI_OPENCODE_GITHUB_APP_ID',
-    expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_GDEI_OPENCODE',
-    providerSecrets: ['OPENCODE_API_KEY'],
-  }),
-  'pigbibi-opencode': Object.freeze({
-    config: 'wrangler.pigbibi-opencode.toml',
-    worker: 'pigbibi-opencode-pr-reviewer',
-    githubAppIdEnv: 'PIGBIBI_OPENCODE_GITHUB_APP_ID',
-    expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_PIGBIBI_OPENCODE',
-    providerSecrets: ['OPENCODE_API_KEY'],
-  }),
-  'cgl-opencode': Object.freeze({
-    config: 'wrangler.cgl-opencode.toml',
-    worker: 'cgl-opencode-pr-reviewer',
-    githubAppIdEnv: 'CGL_OPENCODE_GITHUB_APP_ID',
-    expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_CGL_OPENCODE',
-    providerSecrets: ['OPENCODE_API_KEY'],
-  }),
 });
 
 export const REQUIRED_BASE_SECRETS = Object.freeze([

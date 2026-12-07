@@ -161,10 +161,10 @@ export async function runCli(argv = process.argv.slice(2), fetchImpl = fetch) {
   const latestCross = selectLatestOpenCodeKimiModel(modelIds);
 
   const targets = [
-    'adapters/cloudflare-workflow/wrangler.qsl-opencode.toml',
-    'adapters/cloudflare-workflow/wrangler.gdei-opencode.toml',
-    'adapters/cloudflare-workflow/wrangler.pigbibi-opencode.toml',
-    'adapters/cloudflare-workflow/wrangler.cgl-opencode.toml',
+    'adapters/cloudflare-workflow/wrangler.qsl.toml',
+    'adapters/cloudflare-workflow/wrangler.gdei.toml',
+    'adapters/cloudflare-workflow/wrangler.pigbibi.toml',
+    'adapters/cloudflare-workflow/wrangler.cgl.toml',
   ];
   const changes = [];
   for (const rel of targets) {

@@ -10,9 +10,7 @@ Builds. Preview builds remain disabled.
 | `qsl` | `qsl-pr-reviewer` | `wrangler.qsl.toml` |
 | `gdei` | `gdei-pr-reviewer` | `wrangler.gdei.toml` |
 | `pigbibi` | `pigbibi-pr-reviewer` | `wrangler.pigbibi.toml` |
-| `qsl-opencode` | `qsl-opencode-pr-reviewer` | `wrangler.qsl-opencode.toml` |
-| `gdei-opencode` | `gdei-opencode-pr-reviewer` | `wrangler.gdei-opencode.toml` |
-| `pigbibi-opencode` | `pigbibi-opencode-pr-reviewer` | `wrangler.pigbibi-opencode.toml` |
+| `cgl` | `cgl-pr-reviewer` | `wrangler.cgl.toml` |
 
 The deploy command must run through the guard:
 
