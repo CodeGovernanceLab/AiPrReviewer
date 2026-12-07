@@ -23,9 +23,9 @@ providers are required and one is still missing.
 [vars]
 AI_REVIEW_PROVIDER = "opencode"
 AI_REVIEW_PROVIDER_ROLE = "primary"
-OPENCODE_MODEL = "replace-with-opencode-model"
-REVIEWER_LOGIN = "qsl-opencode-reviewer[bot]"
-TRUSTED_REVIEWERS_JSON = '{"qsl-ai-reviewer[bot]":["deepseek"]}'
+OPENCODE_MODEL = "glm-5.3"
+DEEPSEEK_MODEL = "deepseek-flash"
+REVIEWER_LOGIN = "qsl-ai-reviewer[bot]"
 ```
 
 OpenCode uses `OPENCODE_BASE_URL` (default
@@ -36,19 +36,15 @@ rejected so the primary and fallback remain distinct model families. Requests se
 `x-opencode-session: ses_<sha256(repo|pr|head)[0:24]>` header.
 
 ```sh
-wrangler secret put OPENCODE_API_KEY -c wrangler.<org>-opencode.toml
+wrangler secret put OPENCODE_API_KEY -c wrangler.<org>.toml
 wrangler secret put DEEPSEEK_API_KEY -c wrangler.<org>.toml
+wrangler secret put GEMINI_API_KEY -c wrangler.<org>.toml
 ```
 
-The DeepSeek configurations use `AI_REVIEW_PROVIDER_ROLE = "fallback"` and trust the
-matching OpenCode reviewer App. The deploy guard exposes the targets `qsl-opencode`,
-`gdei-opencode`, and `pigbibi-opencode`. Each target requires its own GitHub App ID
-variable (`QSL_OPENCODE_GITHUB_APP_ID`, `GDEI_OPENCODE_GITHUB_APP_ID`, or
-`PIGBIBI_OPENCODE_GITHUB_APP_ID`), App private key, webhook secret, and
-`OPENCODE_API_KEY`.
-
-The Gemini reviewer deployments are retired; the Gemini provider code remains
-available but no target deploys it.
+Each organization runs a single unified Worker (`qsl`, `gdei`, `pigbibi`, `cgl`)
+that fails over across OpenCode, DeepSeek, and Gemini in-process using
+`REVIEW_HEALTH_KV` cooldown tracking. The legacy standalone `*-opencode-pr-reviewer`
+Workers have been retired.
 
 An explicit `@<reviewer> review` mention forces that App's provider to review the exact
 head even when another provider has already completed. It never duplicates its own
