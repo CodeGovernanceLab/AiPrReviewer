@@ -8,9 +8,13 @@ AI_REVIEW_PROVIDER_ROLE = "fallback"
 DEEPSEEK_MODEL = "deepseek-flash"
 REVIEWER_LOGIN = "qsl-ai-reviewer[bot]"
 FALLBACK_GRACE_MINUTES = "10"
+SYNC_DEBOUNCE_SECONDS = "20"
 REVIEW_MENTION_HANDLE = "@qsl-ai-reviewer review"
 REVIEW_OWNER_LOGINS = "Pigbibi"
 TRUSTED_REVIEWERS_JSON = '{"qsl-opencode-reviewer[bot]":["opencode"]}'
+
+[triggers]
+crons = ["*/15 * * * *"]
 
 [[workflows]]
 name = "qsl-pr-review-workflow"
