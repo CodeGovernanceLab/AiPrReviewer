@@ -30,6 +30,7 @@ import {
   selectIncrementalReview,
   selectFilesForIncrementalReview,
   isLowRiskAutomatedPr,
+  shouldSkipLowRiskBotPr,
   formatPrFileNameStatus,
   summarizePrFileStatuses,
   parseDismissCommand,
@@ -2743,6 +2744,141 @@ test('isLowRiskAutomatedPr detects low-risk bots/chores while preserving high-ri
     lightweight: true,
   });
   assert.doesNotMatch(lightweightMsg.user, /## Architecture & Maintainability Checklist/);
+});
+
+test('shouldSkipLowRiskBotPr only skips safe single-dep Dependabot minor/patch and never deadlocks docs or governance PRs', () => {
+  const pkgFiles = [
+    { filename: 'package.json', status: 'modified' },
+    { filename: 'package-lock.json', status: 'modified' },
+  ];
+  // Safe single-dep Dependabot patch, minor, and 0.x patch -> skip allowed
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump lodash from 4.17.20 to 4.17.21' },
+    files: pkgFiles,
+    requiredProviders: 1,
+  }), true);
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump axios from 1.20.0 to 1.22.0' },
+    files: pkgFiles,
+    requiredProviders: 1,
+  }), true);
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump firstrade from 0.0.39 to 0.0.41' },
+    files: [{ filename: 'requirements.txt', status: 'modified' }],
+    requiredProviders: 1,
+  }), true);
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump lodash from 4.17.20 to 4.17.21 in /web/app' },
+    files: [
+      { filename: 'web/app/package.json', status: 'modified' },
+      { filename: 'web/app/package-lock.json', status: 'modified' },
+    ],
+    requiredProviders: 1,
+  }), true);
+
+  // Removed, added, renamed, or missing status -> never skip
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump lodash from 4.17.20 to 4.17.21' },
+    files: [{ filename: 'package-lock.json', status: 'removed' }],
+    requiredProviders: 1,
+  }), false);
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump lodash from 4.17.20 to 4.17.21' },
+    files: [{ filename: 'package.json', status: 'renamed', previous_filename: 'old/package.json' }],
+    requiredProviders: 1,
+  }), false);
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump lodash from 4.17.20 to 4.17.21' },
+    files: [{ filename: 'package.json', status: 'added' }],
+    requiredProviders: 1,
+  }), false);
+
+  // Non-dependency files, protected dirs (.github/, docs/), or same/downgrade version -> never skip
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump lodash from 4.17.20 to 4.17.21' },
+    files: [{ filename: 'package.json', status: 'modified' }, { filename: 'src/index.js', status: 'modified' }],
+    requiredProviders: 1,
+  }), false);
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump pyyaml from 6.0.3 to 6.0.4 in /.github' },
+    files: [{ filename: '.github/requirements.txt', status: 'modified' }],
+    requiredProviders: 1,
+  }), false);
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump lodash from 4.17.20 to 4.17.21' },
+    files: [{ filename: 'docs/package.json', status: 'modified' }],
+    requiredProviders: 1,
+  }), false);
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump lodash from 4.17.21 to 4.17.20' },
+    files: pkgFiles,
+    requiredProviders: 1,
+  }), false);
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump lodash from 4.17.21 to 4.17.21' },
+    files: pkgFiles,
+    requiredProviders: 1,
+  }), false);
+  // Multiple bumps in title or pre-release tags -> never skip
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump lodash from 4.17.20 to 4.17.21 and vite from 7.0.0 to 8.0.0' },
+    files: pkgFiles,
+    requiredProviders: 1,
+  }), false);
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump lodash from 4.17.20 to 4.17.21-rc.1' },
+    files: pkgFiles,
+    requiredProviders: 1,
+  }), false);
+
+  // Major bump, 0.x minor bump, grouped bump, workflow path, or high-risk quorum -> never skip (fail-closed)
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump vite from 7.3.7 to 8.4.1' },
+    files: pkgFiles,
+    requiredProviders: 1,
+  }), false);
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump pkg from 0.4.1 to 0.5.0' },
+    files: pkgFiles,
+    requiredProviders: 1,
+  }), false);
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump the routine group with 3 updates' },
+    files: pkgFiles,
+    requiredProviders: 1,
+  }), false);
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump actions/checkout from 6.1.0 to 6.2.0' },
+    files: [{ filename: '.github/workflows/ci.yml' }],
+    requiredProviders: 1,
+  }), false);
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump lodash from 4.17.20 to 4.17.21' },
+    files: pkgFiles,
+    requiredProviders: 2,
+  }), false);
+
+  // Docs-only, docs/* branch, governance pin, and non-Dependabot bots -> NEVER skip (prevents PrGovernance deadlock)
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'Pigbibi' }, title: 'docs: update README', head: { ref: 'docs/readme' } },
+    files: [{ filename: 'README.md' }],
+    requiredProviders: 1,
+  }), false);
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'cgl-agent-builder[bot]' }, title: 'docs(governance): document callers', head: { ref: 'docs/app-merge-caller' } },
+    files: [{ filename: 'governance/README.md' }],
+    requiredProviders: 1,
+  }), false);
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'Pigbibi' }, title: 'chore(governance): pin PrGovernance to v3.3.0', head: { ref: 'chore/pin' } },
+    files: [{ filename: 'governance/pin.json' }],
+    requiredProviders: 1,
+  }), false);
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'github-actions[bot]' }, title: 'chore(deps): bump foo from 1.0.0 to 1.0.1' },
+    files: pkgFiles,
+    requiredProviders: 1,
+  }), false);
 });
 
 test('formatPrFileNameStatus formats git diff --name-status and prioritizes D/R entries', () => {
