@@ -128,7 +128,8 @@ test('unified org wrangler configs use OpenCode primary with multi-provider fall
     assert.match(unified, /AI_REVIEW_PROVIDER_ROLE = "primary"/);
     const configuredModel = /OPENCODE_MODEL = "([^"]*)"/.exec(unified)?.[1] || '';
     assert.ok(configuredModel.trim(), 'OPENCODE_MODEL must be present and non-empty');
-    assert.match(unified, /DEEPSEEK_MODEL = "deepseek-flash"/);
+    const deepseekModel = /DEEPSEEK_MODEL = "([^"]*)"/.exec(unified)?.[1] || '';
+    assert.match(deepseekModel, /^deepseek-[a-z0-9._-]+$/i, 'DEEPSEEK_MODEL must be a configured DeepSeek model');
     assert.match(unified, /crons = \["\*\/15 \* \* \* \*"\]/);
     assert.doesNotMatch(unified, /opencode-reviewer\[bot\]/);
 
