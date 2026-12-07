@@ -234,6 +234,8 @@ async function checkReviewQuorum({
           baseSha: ctx.pr?.base?.sha || '',
           headCompare: evidence.headCompare,
           baseCompare: evidence.baseCompare,
+          headDiff: evidence.headDiff,
+          baseDiff: evidence.baseDiff,
           prFiles: ctx.files,
         });
         if (cf.carryForward) {

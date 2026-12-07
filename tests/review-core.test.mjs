@@ -3633,6 +3633,7 @@ test('evaluateBaseMergeCarryForward carries forward clean review on unrelated ba
   const cleanHeadCommit = { parents: [{ sha: prevHead }, { sha: baseSha }] };
   const cleanWfFile = { filename: '.github/workflows/risk-gate.yml', status: 'modified', sha: wfSha };
   const cleanCompare = { status: 'ahead', files: [cleanWfFile] };
+  const cleanDiff = 'diff --git a/.github/workflows/risk-gate.yml b/.github/workflows/risk-gate.yml\nindex 1111111..2222222 100644\n--- a/.github/workflows/risk-gate.yml\n+++ b/.github/workflows/risk-gate.yml\n@@ -1 +1 @@\n-old\n+new\n';
 
   // Clean merge of unrelated workflow commit -> carries forward
   const ok = evaluateBaseMergeCarryForward({
@@ -3642,6 +3643,8 @@ test('evaluateBaseMergeCarryForward carries forward clean review on unrelated ba
     baseSha,
     headCompare: cleanCompare,
     baseCompare: cleanCompare,
+    headDiff: cleanDiff,
+    baseDiff: cleanDiff,
     prFiles,
   });
   assert.equal(ok.carryForward, true);
@@ -3653,6 +3656,20 @@ test('evaluateBaseMergeCarryForward carries forward clean review on unrelated ba
   assert.equal(cfRes.verdict.unresolved_findings, false);
   assert.match(cfRes.verdict.summary, /1111111111/);
 
+  // Evil merge: mode/type flip (e.g. regular file -> symlink 120000) with identical blob SHA is rejected
+  const modeFlipDiff = cleanDiff.replace('index 1111111..2222222 100644', 'old mode 100644\nnew mode 120000\nindex 1111111..2222222');
+  assert.equal(evaluateBaseMergeCarryForward({
+    previousReview,
+    headSha: newHead,
+    headCommit: cleanHeadCommit,
+    baseSha,
+    headCompare: cleanCompare,
+    baseCompare: cleanCompare,
+    headDiff: modeFlipDiff,
+    baseDiff: cleanDiff,
+    prFiles,
+  }).carryForward, false);
+
   // Evil merge: sneaking an extra file edit or altered blob SHA is rejected
   const evilExtra = evaluateBaseMergeCarryForward({
     previousReview,
@@ -3661,6 +3678,8 @@ test('evaluateBaseMergeCarryForward carries forward clean review on unrelated ba
     baseSha,
     headCompare: { status: 'ahead', files: [cleanWfFile, { filename: 'src/life/feature.ts', status: 'modified', sha: 'b'.repeat(40) }] },
     baseCompare: cleanCompare,
+    headDiff: cleanDiff,
+    baseDiff: cleanDiff,
     prFiles,
   });
   assert.equal(evilExtra.carryForward, false);
@@ -3672,6 +3691,8 @@ test('evaluateBaseMergeCarryForward carries forward clean review on unrelated ba
     baseSha,
     headCompare: { status: 'ahead', files: [{ ...cleanWfFile, sha: 'f'.repeat(40) }] },
     baseCompare: cleanCompare,
+    headDiff: cleanDiff,
+    baseDiff: cleanDiff,
     prFiles,
   });
   assert.equal(evilSha.carryForward, false);
@@ -3686,6 +3707,8 @@ test('evaluateBaseMergeCarryForward carries forward clean review on unrelated ba
       baseSha,
       headCompare: { status: 'ahead', files: [f] },
       baseCompare: { status: 'ahead', files: [f] },
+      headDiff: cleanDiff,
+      baseDiff: cleanDiff,
       prFiles,
     });
     assert.equal(res.carryForward, false, `${riskyPath} must not carry forward`);
@@ -3711,6 +3734,8 @@ test('evaluateBaseMergeCarryForward carries forward clean review on unrelated ba
     baseSha,
     headCompare: cleanCompare,
     baseCompare: cleanCompare,
+    headDiff: cleanDiff,
+    baseDiff: cleanDiff,
     prFiles,
   }).carryForward, false);
 
@@ -3722,6 +3747,8 @@ test('evaluateBaseMergeCarryForward carries forward clean review on unrelated ba
     baseSha,
     headCompare: cleanCompare,
     baseCompare: cleanCompare,
+    headDiff: cleanDiff,
+    baseDiff: cleanDiff,
     prFiles,
   }).carryForward, false);
   assert.equal(evaluateBaseMergeCarryForward({
@@ -3731,15 +3758,19 @@ test('evaluateBaseMergeCarryForward carries forward clean review on unrelated ba
     baseSha,
     headCompare: cleanCompare,
     baseCompare: cleanCompare,
+    headDiff: cleanDiff,
+    baseDiff: cleanDiff,
     prFiles,
   }).carryForward, false);
 
-  // fetchBaseMergeEvidence wires commit + merge_base + both compares cleanly
+  // fetchBaseMergeEvidence wires commit + merge_base + both compares and unified diffs cleanly
   const evidence = await fetchBaseMergeEvidence(
     { owner: 'o', repo: 'r', previousHeadSha: prevHead, headSha: newHead, baseSha, token: 't' },
-    async (url) => {
+    async (url, init) => {
+      const accept = init?.headers?.Accept || '';
       if (url.endsWith(`/commits/${newHead}`)) return new Response(JSON.stringify(cleanHeadCommit), { status: 200 });
       if (url.endsWith(`/compare/${baseSha}...${prevHead}`)) return new Response(JSON.stringify({ merge_base_commit: { sha: oldBaseSha } }), { status: 200 });
+      if (accept.includes('diff')) return new Response(cleanDiff, { status: 200 });
       if (url.endsWith(`/compare/${oldBaseSha}...${baseSha}`)) return new Response(JSON.stringify(cleanCompare), { status: 200 });
       if (url.endsWith(`/compare/${prevHead}...${newHead}`)) return new Response(JSON.stringify(cleanCompare), { status: 200 });
       throw new Error(`unexpected ${url}`);

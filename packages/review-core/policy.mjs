@@ -956,6 +956,8 @@ export function evaluateBaseMergeCarryForward({
   baseSha = '',
   headCompare,
   baseCompare,
+  headDiff = '',
+  baseDiff = '',
   prFiles = [],
 } = {}) {
   if (!previousReview?.headSha) return { carryForward: false, reason: 'no_previous_review' };
@@ -1005,6 +1007,13 @@ export function evaluateBaseMergeCarryForward({
     if (!expected.sha || String(hf?.sha || '').trim() !== expected.sha) return { carryForward: false, reason: 'merge_sha_mismatch' };
     if (String(hf?.previous_filename || '').trim() !== expected.previous) return { carryForward: false, reason: 'merge_rename_mismatch' };
   }
+  // Full unified-diff equality guards file modes/types (e.g. symlink 120000 or
+  // executable 100755 flips) that GitHub's JSON compare file objects omit.
+  const normBaseDiff = String(baseDiff || '');
+  const normHeadDiff = String(headDiff || '');
+  if (!normBaseDiff || !normHeadDiff || normHeadDiff !== normBaseDiff) {
+    return { carryForward: false, reason: 'merge_diff_mismatch' };
+  }
   return {
     carryForward: true,
     fromHeadSha: previousReview.headSha,
@@ -1024,32 +1033,43 @@ export async function fetchBaseMergeEvidence(
   ) {
     return null;
   }
-  const headers = {
-    Accept: 'application/vnd.github+json',
+  const baseHeaders = {
     Authorization: `Bearer ${token}`,
     'User-Agent': 'ai-pr-reviewer/1.0',
     'X-GitHub-Api-Version': '2022-11-28',
   };
   const ghJson = async (path) => {
-    const res = await fetchImpl(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}${path}`, { headers });
+    const res = await fetchImpl(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}${path}`, {
+      headers: { ...baseHeaders, Accept: 'application/vnd.github+json' },
+    });
     if (!res.ok) return null;
     return res.json();
+  };
+  const ghDiff = async (path) => {
+    const res = await fetchImpl(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}${path}`, {
+      headers: { ...baseHeaders, Accept: 'application/vnd.github.diff' },
+    });
+    if (!res.ok) return '';
+    const text = await res.text();
+    return text.length <= 2_000_000 ? text : '';
   };
   const headCommit = await ghJson(`/commits/${headSha}`);
   const parents = Array.isArray(headCommit?.parents) ? headCommit.parents.map(p => String(p?.sha || '').trim()) : [];
   if (parents.length !== 2 || parents[0] !== previousHeadSha || parents[1] !== baseSha) {
-    return { headCommit, headCompare: null, baseCompare: null };
+    return { headCommit, headCompare: null, baseCompare: null, headDiff: '', baseDiff: '' };
   }
   const mergeBaseCmp = await ghJson(`/compare/${baseSha}...${previousHeadSha}`);
   const oldBaseSha = String(mergeBaseCmp?.merge_base_commit?.sha || '').trim();
   if (!COMPARE_SHA_RE.test(oldBaseSha)) {
-    return { headCommit, headCompare: null, baseCompare: null };
+    return { headCommit, headCompare: null, baseCompare: null, headDiff: '', baseDiff: '' };
   }
-  const [baseCompare, headCompare] = await Promise.all([
+  const [baseCompare, headCompare, baseDiff, headDiff] = await Promise.all([
     ghJson(`/compare/${oldBaseSha}...${baseSha}`),
     ghJson(`/compare/${previousHeadSha}...${headSha}`),
+    ghDiff(`/compare/${oldBaseSha}...${baseSha}`),
+    ghDiff(`/compare/${previousHeadSha}...${headSha}`),
   ]);
-  return { headCommit, headCompare, baseCompare };
+  return { headCommit, headCompare, baseCompare, headDiff, baseDiff };
 }
 
 export function isReviewInProgressForHead(
