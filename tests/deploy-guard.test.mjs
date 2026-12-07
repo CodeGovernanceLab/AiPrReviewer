@@ -129,9 +129,22 @@ test('unified org wrangler configs use OpenCode primary with multi-provider fall
     const configuredModel = /OPENCODE_MODEL = "([^"]*)"/.exec(unified)?.[1] || '';
     assert.ok(configuredModel.trim(), 'OPENCODE_MODEL must be present and non-empty');
     const crossReviewModel = /OPENCODE_CROSS_REVIEW_MODEL = "([^"]*)"/.exec(unified)?.[1] || '';
-    assert.ok(crossReviewModel.trim() && crossReviewModel !== configuredModel, 'OPENCODE_CROSS_REVIEW_MODEL must be configured and differ from OPENCODE_MODEL');
+    assert.match(
+      crossReviewModel,
+      /^[a-z0-9][a-z0-9._-]{2,}$/i,
+      'OPENCODE_CROSS_REVIEW_MODEL must be a valid model identifier'
+    );
+    assert.notEqual(
+      crossReviewModel,
+      configuredModel,
+      'OPENCODE_CROSS_REVIEW_MODEL must differ from OPENCODE_MODEL'
+    );
     const deepseekModel = /DEEPSEEK_MODEL = "([^"]*)"/.exec(unified)?.[1] || '';
-    assert.match(deepseekModel, /^deepseek-[a-z0-9._-]+$/i, 'DEEPSEEK_MODEL must be a configured DeepSeek model');
+    const allowedDeepseekModels = new Set(['deepseek-flash', 'deepseek-chat', 'deepseek-reasoner']);
+    assert.ok(
+      allowedDeepseekModels.has(deepseekModel),
+      `DEEPSEEK_MODEL must be an explicit allowlisted DeepSeek model, got ${deepseekModel}`
+    );
     const geminiModel = /GEMINI_MODEL = "([^"]*)"/.exec(unified)?.[1] || '';
     assert.match(geminiModel, /^gemini-\d+(?:\.\d+)*-(?:flash|hydrogen)$/i, 'GEMINI_MODEL must be a configured Gemini Flash model');
     const geminiFallback = /GEMINI_FALLBACK_MODEL = "([^"]*)"/.exec(unified)?.[1] || '';
