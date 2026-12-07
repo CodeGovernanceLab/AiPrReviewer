@@ -118,6 +118,16 @@ export async function fetchPrHead(owner, repo, prNumber, token, fetchImpl = fetc
   return ghFetch(`/repos/${owner}/${repo}/pulls/${prNumber}`, token, {}, fetchImpl);
 }
 
+export async function fetchPrCheckRuns(owner, repo, ref, token, fetchImpl = fetch) {
+  const data = await ghFetch(
+    `/repos/${owner}/${repo}/commits/${encodeURIComponent(ref)}/check-runs?per_page=100`,
+    token,
+    {},
+    fetchImpl
+  );
+  return Array.isArray(data?.check_runs) ? data.check_runs : [];
+}
+
 export async function fetchPrContext(owner, repo, prNumber, token, fetchImpl = fetch, relatedPaths = []) {
   const pr = await ghFetch(`/repos/${owner}/${repo}/pulls/${prNumber}`, token, {}, fetchImpl);
   const files = await ghFetchAllPages(`/repos/${owner}/${repo}/pulls/${prNumber}/files`, token, {}, fetchImpl);

@@ -1527,7 +1527,9 @@ export function planPullRequestWebhook({ eventName, payload, mentionHandle, fall
       mentionHandle: effectiveHandle,
     });
     const primaryUnavailableSignal = Boolean(parsePrimaryUnavailableStatus(body));
-    if (!mentioned && !isCodexQuotaComment(body, login) && !primaryUnavailableSignal) {
+    const claudeQuotaSignal = /^claude(?:\[bot\])?$/i.test(login)
+      && /usage limit|rate limit|quota exceeded|out of credits|insufficient|billing|subscription required|upgrade your plan|cannot review|failed to run/i.test(body);
+    if (!mentioned && !isCodexQuotaComment(body, login) && !claudeQuotaSignal && !primaryUnavailableSignal) {
       return { action: 'ignore', reason: 'Comment ignored' };
     }
     return {

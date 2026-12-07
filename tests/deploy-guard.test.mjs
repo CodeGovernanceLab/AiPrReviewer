@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import {
   buildDeployArgs,
   parseSecretListOutput,
+  renderWranglerConfigWithKv,
   validateDeployPreconditions,
 } from '../adapters/cloudflare-workflow/deploy_guard.mjs';
 import { executeReviewWithFallback } from '../packages/review-core/provider.mjs';
@@ -189,4 +190,32 @@ test('sanitizeCloudflareApiToken trims valid tokens and rejects invalid header c
     err => /invalid header characters/.test(err.message) && !err.message.includes('token_secret_value'),
   );
   assert.throws(() => sanitizeCloudflareApiToken('short'), /unexpected length/);
+});
+
+test('deploy guard supports unified providerSecretsAnyOf and optional REVIEW_HEALTH_KV_ID injection', () => {
+  const baseEnv = {
+    CLOUDFLARE_ACCOUNT_ID: '00000000000000000000000000000001',
+    GITHUB_APP_ID: '1234567',
+    REVIEW_HEALTH_KV_ID: '0123456789abcdef0123456789abcdef',
+  };
+  const spec = validateDeployPreconditions({
+    target: 'cgl',
+    env: baseEnv,
+    secretNames: ['GITHUB_WEBHOOK_SECRET', 'GITHUB_APP_PRIVATE_KEY', 'GEMINI_API_KEY'],
+  });
+  assert.equal(spec.healthKvId, '0123456789abcdef0123456789abcdef');
+
+  assert.throws(
+    () => validateDeployPreconditions({
+      target: 'cgl',
+      env: { ...baseEnv, REVIEW_HEALTH_KV_ID: 'not-a-valid-kv-id' },
+      secretNames: ['GITHUB_WEBHOOK_SECRET', 'GITHUB_APP_PRIVATE_KEY', 'GEMINI_API_KEY'],
+    }),
+    /REVIEW_HEALTH_KV_ID must be a 32-char hex/
+  );
+
+  const rendered = renderWranglerConfigWithKv('name = "cgl-pr-reviewer"\n', '0123456789abcdef0123456789abcdef');
+  assert.match(rendered, /\[\[kv_namespaces\]\]/);
+  assert.match(rendered, /binding = "REVIEW_HEALTH_KV"/);
+  assert.match(rendered, /id = "0123456789abcdef0123456789abcdef"/);
 });

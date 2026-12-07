@@ -626,6 +626,136 @@ export function hasGeminiCredentials(env = {}) {
   return Boolean(apiKey || (projectId && serviceAccountJson));
 }
 
+export function hasOpenCodeCredentials(env = {}) {
+  const apiKey = String(env?.OPENCODE_API_KEY || '').trim();
+  const model = String(env?.OPENCODE_MODEL || '').trim();
+  return Boolean(apiKey && model && !/^replace-with-/i.test(model) && !/deepseek/i.test(model));
+}
+
+export function hasDeepSeekCredentials(env = {}) {
+  return Boolean(String(env?.DEEPSEEK_API_KEY || '').trim());
+}
+
+export function isUnifiedChainConfigured(env = {}) {
+  const explicit = String(env?.AI_REVIEW_MODE || '').trim().toLowerCase();
+  if (explicit === 'unified') return true;
+  if (explicit === 'single') return false;
+  const configuredCount = [
+    hasOpenCodeCredentials(env),
+    hasDeepSeekCredentials(env),
+    hasGeminiCredentials(env),
+  ].filter(Boolean).length;
+  return configuredCount >= 2;
+}
+
+export async function executeUnifiedReviewChain(
+  {
+    env,
+    messages,
+    healthMap = {},
+    store = null,
+    getGcpToken = getGcpAccessToken,
+    repo,
+    project,
+    pr,
+    prNumber,
+    headSha,
+    crossReview = false,
+    nowMs = Date.now(),
+    isAvailable = null,
+    onProviderDown = null,
+    onProviderUp = null,
+  },
+  fetchImpl = fetch
+) {
+  const workerProvider = String(env?.AI_REVIEW_PROVIDER || 'deepseek').trim().toLowerCase() || 'deepseek';
+  const candidates = [];
+  if (hasOpenCodeCredentials(env)) candidates.push('opencode');
+  if (hasDeepSeekCredentials(env)) candidates.push('deepseek');
+  if (hasGeminiCredentials(env)) candidates.push('gemini');
+  if (!candidates.length) {
+    const err = new Error('No API review provider credentials configured');
+    err.status = 401;
+    throw err;
+  }
+
+  const checkAvail = typeof isAvailable === 'function'
+    ? p => isAvailable(healthMap, p, nowMs)
+    : p => {
+        const entry = healthMap?.[p];
+        if (!entry || entry.state !== 'down') return true;
+        return Number(entry.untilMs || 0) > 0 && Number(entry.untilMs) <= nowMs;
+      };
+
+  const skipped = [];
+  const failures = [];
+  for (const candidate of candidates) {
+    if (!checkAvail(candidate)) {
+      skipped.push(`${candidate}(${healthMap?.[candidate]?.reason || 'down'})`);
+      continue;
+    }
+    try {
+      let res;
+      if (candidate === 'opencode') {
+        res = await executeReviewWithFallback(
+          {
+            env: { ...env, AI_REVIEW_PROVIDER: 'opencode' },
+            messages,
+            getGcpToken,
+            repo,
+            project,
+            pr,
+            prNumber,
+            headSha,
+            crossReview,
+          },
+          fetchImpl
+        );
+      } else if (candidate === 'deepseek') {
+        const model = env.DEEPSEEK_MODEL || 'deepseek-flash';
+        const verdict = await runDeepSeekReview({
+          apiKey: env.DEEPSEEK_API_KEY,
+          baseUrl: env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com/chat/completions',
+          model,
+          messages,
+        }, fetchImpl);
+        res = { verdict, provider: 'deepseek', model };
+      } else {
+        res = await runConfiguredGeminiReview({ env, messages, getGcpToken }, fetchImpl);
+      }
+      if (typeof onProviderUp === 'function') {
+        await onProviderUp(store, candidate, { model: res.model }, nowMs);
+      }
+      const modelLabel = candidate === workerProvider ? res.model : `${candidate}:${res.model}`;
+      return {
+        verdict: res.verdict,
+        provider: workerProvider,
+        model: modelLabel,
+        actualProvider: candidate,
+      };
+    } catch (error) {
+      const reason = classifyProviderFailureReason(error);
+      failures.push(`${candidate}(${reason})`);
+      const shouldCircuitBreak = isQuotaExhaustedError(error)
+        || isFallbackEligibleDeepSeekError(error)
+        || error?.status === 401
+        || error?.status === 403;
+      if (shouldCircuitBreak && typeof onProviderDown === 'function') {
+        await onProviderDown(store, candidate, reason, { nowMs });
+      }
+      if (!shouldCircuitBreak) {
+        throw error;
+      }
+    }
+  }
+
+  const summary = [...skipped, ...failures].join(', ') || 'none_available';
+  const err = new Error(`All configured API review providers unavailable: ${summary}`);
+  err.status = 429;
+  err.quotaExhausted = true;
+  throw err;
+}
+
 function isFallbackEligibleDeepSeekError(error) {
   if (!error) return false;
   if (isQuotaExhaustedError(error) || error?.retryable === true) return true;

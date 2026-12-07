@@ -1,6 +1,14 @@
 import { execFileSync } from 'node:child_process';
+import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const UNIFIED_PROVIDER_SECRETS_ANY = Object.freeze([
+  'OPENCODE_API_KEY',
+  'DEEPSEEK_API_KEY',
+  'GEMINI_API_KEY',
+  'GEMINI_AGENT_SERVICE_ACCOUNT_JSON',
+]);
 
 export const TARGET_WORKERS = Object.freeze({
   qsl: Object.freeze({
@@ -9,6 +17,7 @@ export const TARGET_WORKERS = Object.freeze({
     githubAppIdEnv: 'GITHUB_APP_ID',
     expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_QSL',
     providerSecrets: ['DEEPSEEK_API_KEY'],
+    providerSecretsAnyOf: UNIFIED_PROVIDER_SECRETS_ANY,
   }),
   gdei: Object.freeze({
     config: 'wrangler.gdei.toml',
@@ -16,6 +25,7 @@ export const TARGET_WORKERS = Object.freeze({
     githubAppIdEnv: 'GITHUB_APP_ID',
     expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_GDEI',
     providerSecrets: ['DEEPSEEK_API_KEY'],
+    providerSecretsAnyOf: UNIFIED_PROVIDER_SECRETS_ANY,
   }),
   pigbibi: Object.freeze({
     config: 'wrangler.pigbibi.toml',
@@ -23,6 +33,7 @@ export const TARGET_WORKERS = Object.freeze({
     githubAppIdEnv: 'GITHUB_APP_ID',
     expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_PIGBIBI',
     providerSecrets: ['DEEPSEEK_API_KEY'],
+    providerSecretsAnyOf: UNIFIED_PROVIDER_SECRETS_ANY,
   }),
   cgl: Object.freeze({
     config: 'wrangler.cgl.toml',
@@ -30,6 +41,7 @@ export const TARGET_WORKERS = Object.freeze({
     githubAppIdEnv: 'GITHUB_APP_ID',
     expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_CGL',
     providerSecrets: ['DEEPSEEK_API_KEY'],
+    providerSecretsAnyOf: UNIFIED_PROVIDER_SECRETS_ANY,
   }),
   'qsl-opencode': Object.freeze({
     config: 'wrangler.qsl-opencode.toml',
@@ -121,6 +133,13 @@ export function validateDeployPreconditions({
       );
     }
 
+    const healthKvId = String(env.REVIEW_HEALTH_KV_ID || '').trim();
+    if (healthKvId && !/^[0-9a-f]{32}$/i.test(healthKvId)) {
+      throw new Error(
+        `Refusing deploy of ${spec.worker}: REVIEW_HEALTH_KV_ID must be a 32-char hex Cloudflare KV namespace ID`
+      );
+    }
+
     const present = new Set(secretNames);
     const missingBase = REQUIRED_BASE_SECRETS.filter(name => !present.has(name));
     if (missingBase.length) {
@@ -128,11 +147,20 @@ export function validateDeployPreconditions({
         `Refusing deploy of ${spec.worker} to account ${accountId}: missing required secrets [${missingBase.join(', ')}] (pass --allow-bootstrap only for initial setup)`
       );
     }
-    const missingProvider = spec.providerSecrets.filter(name => !present.has(name));
-    if (missingProvider.length) {
-      throw new Error(
-        `Refusing deploy of ${spec.worker} to account ${accountId}: missing required provider secrets [${missingProvider.join(', ')}]`
-      );
+    if (Array.isArray(spec.providerSecretsAnyOf) && spec.providerSecretsAnyOf.length) {
+      const hasAnyProvider = spec.providerSecretsAnyOf.some(name => present.has(name));
+      if (!hasAnyProvider) {
+        throw new Error(
+          `Refusing deploy of ${spec.worker} to account ${accountId}: missing required provider secrets [${spec.providerSecrets.join(', ')}] (or any of ${spec.providerSecretsAnyOf.join(', ')})`
+        );
+      }
+    } else {
+      const missingProvider = spec.providerSecrets.filter(name => !present.has(name));
+      if (missingProvider.length) {
+        throw new Error(
+          `Refusing deploy of ${spec.worker} to account ${accountId}: missing required provider secrets [${missingProvider.join(', ')}]`
+        );
+      }
     }
   }
 
@@ -140,7 +168,18 @@ export function validateDeployPreconditions({
     ...spec,
     githubAppId: String(env[spec.githubAppIdEnv] || '').trim(),
     agentProjectId,
+    healthKvId: String(env.REVIEW_HEALTH_KV_ID || '').trim(),
   };
+}
+
+export function renderWranglerConfigWithKv(baseConfigText, healthKvId = '') {
+  const id = String(healthKvId || '').trim();
+  if (!id) return baseConfigText;
+  if (!/^[0-9a-f]{32}$/i.test(id)) {
+    throw new Error('REVIEW_HEALTH_KV_ID must be a 32-char hex Cloudflare KV namespace ID');
+  }
+  const suffix = `\n[[kv_namespaces]]\nbinding = "REVIEW_HEALTH_KV"\nid = "${id}"\n`;
+  return `${String(baseConfigText || '').trimEnd()}\n${suffix}`;
 }
 
 export function buildDeployArgs(configPath, githubAppId, agentProjectId = '') {
@@ -206,18 +245,43 @@ export function runDeployCli(argv = process.argv.slice(2), env = process.env) {
   }
 
   const validated = validateDeployPreconditions({ target, env, secretNames, allowBootstrap });
-  const configPath = resolve(workflowDir, spec.config);
+  const baseConfigPath = resolve(workflowDir, spec.config);
 
   if (dryRun) {
-    console.log(JSON.stringify({ status: 'guard_passed_dry_run', worker: spec.worker, config: spec.config, secretCount: secretNames.length }));
+    console.log(JSON.stringify({
+      status: 'guard_passed_dry_run',
+      worker: spec.worker,
+      config: spec.config,
+      secretCount: secretNames.length,
+      healthKvBound: Boolean(validated.healthKvId),
+    }));
     return;
   }
 
-  execFileSync(
-    'wrangler',
-    buildDeployArgs(configPath, validated.githubAppId, validated.agentProjectId),
-    { cwd: workflowDir, env: wranglerEnv, stdio: 'inherit' }
-  );
+  let effectiveConfigPath = baseConfigPath;
+  let tempConfigPath = null;
+  if (validated.healthKvId) {
+    const rendered = renderWranglerConfigWithKv(readFileSync(baseConfigPath, 'utf8'), validated.healthKvId);
+    tempConfigPath = resolve(workflowDir, `.wrangler.${target}.deploy.${process.pid}.toml`);
+    writeFileSync(tempConfigPath, rendered, 'utf8');
+    effectiveConfigPath = tempConfigPath;
+  }
+
+  try {
+    execFileSync(
+      'wrangler',
+      buildDeployArgs(effectiveConfigPath, validated.githubAppId, validated.agentProjectId),
+      { cwd: workflowDir, env: wranglerEnv, stdio: 'inherit' }
+    );
+  } finally {
+    if (tempConfigPath) {
+      try {
+        unlinkSync(tempConfigPath);
+      } catch {
+        // Ignore temp cleanup errors.
+      }
+    }
+  }
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;

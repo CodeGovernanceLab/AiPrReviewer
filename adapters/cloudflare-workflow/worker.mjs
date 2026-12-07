@@ -5,7 +5,7 @@
 import { WorkflowEntrypoint } from 'cloudflare:workers';
 import { NonRetryableError } from 'cloudflare:workflows';
 import { verifyWebhookSignature, createAppJwt } from '../../packages/review-core/crypto.mjs';
-import { getInstallationToken, fetchPrHead, fetchPrContext, fetchRepoFile, postPrComment, postPrCommentIfHeadCurrent } from '../../packages/review-core/github.mjs';
+import { getInstallationToken, fetchPrHead, fetchPrCheckRuns, fetchPrContext, fetchRepoFile, postPrComment, postPrCommentIfHeadCurrent } from '../../packages/review-core/github.mjs';
 import {
   collectTrustedReviewProviders,
   reviewerProvidersFromEnv,
@@ -43,11 +43,26 @@ import {
   reviewPathsFromFiles,
   requiredProviderCountForReview,
   executeReviewWithFallback,
+  hasOpenCodeCredentials,
+  isUnifiedChainConfigured,
   isNonRetryableProviderError,
   classifyProviderFailureReason,
   isQuotaExhaustedError,
   mergeBatchVerdicts,
 } from '../../packages/review-core/provider.mjs';
+import {
+  DEFAULT_SUBSCRIPTION_COMPLETE_GRACE_SECONDS,
+  DEFAULT_SUBSCRIPTION_START_PROBE_SECONDS,
+  activeSubscriptionProviders,
+  classifySubscriptionWebhookSender,
+  createHealthStore,
+  hasSubscriptionStartSignal,
+  isSubscriptionQuotaOrErrorComment,
+  markSubscriptionActive,
+  markSubscriptionDormant,
+  parsePositiveIntSeconds,
+} from '../../packages/review-core/health.mjs';
+import { createResilientReviewer } from '../../packages/review-core/reviewer.mjs';
 import {
   enabledSubscriptionProviders,
   fallbackGraceMinutesFromEnv,
@@ -520,10 +535,14 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
         provider,
       }));
     }
-    const providerRole = normalizeApiReviewerRole(this.env.AI_REVIEW_PROVIDER_ROLE || 'primary');
+    const unifiedMode = isUnifiedChainConfigured(this.env);
+    const effectiveRole = (unifiedMode && hasOpenCodeCredentials(this.env))
+      ? 'primary'
+      : normalizeApiReviewerRole(this.env.AI_REVIEW_PROVIDER_ROLE || 'primary');
+    const providerRole = effectiveRole;
     const graceMinutes = fallbackGraceMinutesFromEnv(this.env);
     const cooldownMinutes = primaryCircuitCooldownMinutesFromEnv(this.env);
-    if (providerRole === 'primary' && !forceProvider) {
+    if (!unifiedMode && providerRole === 'primary' && !forceProvider) {
       const openCircuit = getOpenCircuit(provider);
       if (openCircuit) {
         await step.do('signal-primary-circuit-open', () => postPrimaryUnavailableOnce({
@@ -549,10 +568,79 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
     if (
       eventAction === 'synchronize'
       && !forceProvider
-      && providerRole !== 'fallback'
+      && (unifiedMode || providerRole !== 'fallback')
       && syncDebounceSeconds > 0
     ) {
       await step.sleep('debounce-synchronize', `${syncDebounceSeconds} seconds`);
+    }
+
+    // Adaptive subscription yield: 0s wait when dormant; 45s start-signal probe only when active.
+    if (unifiedMode && !forceProvider) {
+      const activeSubs = await step.do('check-active-subscriptions', async () => {
+        const store = createHealthStore(this.env);
+        const map = await store.read();
+        return activeSubscriptionProviders(map);
+      });
+      if (activeSubs.length > 0) {
+        const startProbeSeconds = parsePositiveIntSeconds(
+          this.env.SUBSCRIPTION_START_PROBE_SECONDS,
+          DEFAULT_SUBSCRIPTION_START_PROBE_SECONDS
+        );
+        if (startProbeSeconds > 0) {
+          await step.sleep('probe-subscription-start', `${startProbeSeconds} seconds`);
+        }
+        const startSignal = await step.do('evaluate-subscription-start', async () => {
+          const jwt = await createAppJwt(this.env.GITHUB_APP_ID, this.env.GITHUB_APP_PRIVATE_KEY);
+          const token = await getInstallationToken(jwt, installationId);
+          const [ctx, checkRuns] = await Promise.all([
+            fetchPrContext(owner, repo, prNumber, token),
+            fetchPrCheckRuns(owner, repo, headSha, token).catch(() => []),
+          ]);
+          const signal = hasSubscriptionStartSignal({
+            comments: ctx.comments,
+            checkRuns,
+            headSha,
+            providers: activeSubs,
+          });
+          if (signal.quotaError || !signal.started) {
+            const store = createHealthStore(this.env);
+            const reason = signal.quotaError ? 'quota_exhausted' : 'no_start_signal';
+            for (const sub of activeSubs) {
+              await markSubscriptionDormant(store, sub, reason);
+            }
+          }
+          return signal;
+        });
+        if (startSignal.completed) {
+          return { status: 'skipped', reason: 'subscription_completed', headSha };
+        }
+        if (startSignal.started && !startSignal.quotaError) {
+          const completeGraceSeconds = parsePositiveIntSeconds(
+            this.env.SUBSCRIPTION_COMPLETE_GRACE_SECONDS,
+            DEFAULT_SUBSCRIPTION_COMPLETE_GRACE_SECONDS
+          );
+          if (completeGraceSeconds > 0) {
+            await step.sleep('wait-subscription-complete', `${completeGraceSeconds} seconds`);
+          }
+          const finalSignal = await step.do('evaluate-subscription-complete', async () => {
+            const jwt = await createAppJwt(this.env.GITHUB_APP_ID, this.env.GITHUB_APP_PRIVATE_KEY);
+            const token = await getInstallationToken(jwt, installationId);
+            const [ctx, checkRuns] = await Promise.all([
+              fetchPrContext(owner, repo, prNumber, token),
+              fetchPrCheckRuns(owner, repo, headSha, token).catch(() => []),
+            ]);
+            return hasSubscriptionStartSignal({
+              comments: ctx.comments,
+              checkRuns,
+              headSha,
+              providers: activeSubs,
+            });
+          });
+          if (finalSignal.completed) {
+            return { status: 'skipped', reason: 'subscription_completed', headSha };
+          }
+        }
+      }
     }
     const contextFor = waitedForFallback => ({
       env: this.env,
@@ -623,6 +711,16 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
             allFiles: reviewContext.allReviewableFiles,
             diffText: batch.diffText,
           }) > 1;
+          if (unifiedMode) {
+            const reviewer = createResilientReviewer({ env: this.env });
+            return await reviewer.review({
+              messages,
+              repo: `${owner}/${repo}`,
+              prNumber,
+              headSha,
+              crossReview,
+            });
+          }
           return await executeReviewWithFallback({
             env: this.env,
             messages,
@@ -635,7 +733,7 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
           const quotaExhausted = isQuotaExhaustedError(error);
           if (quotaExhausted || isNonRetryableProviderError(error)) {
             const reason = classifyProviderFailureReason(error);
-            if (providerRole === 'primary') {
+            if (!unifiedMode && providerRole === 'primary') {
               if (quotaExhausted) {
                 tripPrimaryCircuit(provider, reason, cooldownMinutes);
               }
@@ -649,7 +747,7 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
                 provider,
                 reason,
               });
-            } else if (providerRole === 'fallback') {
+            } else {
               await postFallbackUnavailableOnce({
                 env: this.env,
                 owner,
@@ -751,6 +849,30 @@ export default {
 
     const eventName = request.headers.get('X-GitHub-Event') || '';
     const payload = JSON.parse(rawBody);
+
+    // Passive auto-wake / auto-dormant tracking for Codex & Claude subscriptions.
+    if (eventName === 'issue_comment' && payload?.action === 'created' && payload?.issue?.pull_request) {
+      const subSender = classifySubscriptionWebhookSender(payload?.comment?.user?.login || '');
+      if (subSender) {
+        const store = createHealthStore(env);
+        if (isSubscriptionQuotaOrErrorComment(payload?.comment?.body || '', payload?.comment?.user?.login || '')) {
+          await markSubscriptionDormant(store, subSender, 'quota_exhausted');
+        } else {
+          await markSubscriptionActive(store, subSender);
+        }
+      }
+    } else if (eventName === 'pull_request_review' && payload?.action === 'submitted') {
+      const subSender = classifySubscriptionWebhookSender(payload?.review?.user?.login || '');
+      if (subSender) {
+        const store = createHealthStore(env);
+        if (isSubscriptionQuotaOrErrorComment(payload?.review?.body || '', payload?.review?.user?.login || '')) {
+          await markSubscriptionDormant(store, subSender, 'quota_exhausted');
+        } else {
+          await markSubscriptionActive(store, subSender);
+        }
+      }
+    }
+
     const plan = planPullRequestWebhook({
       eventName,
       payload,
@@ -803,5 +925,10 @@ export default {
     }
 
     return Response.json({ accepted: true, instanceId }, { status: 202 });
+  },
+
+  async scheduled(_controller, env) {
+    const reviewer = createResilientReviewer({ env });
+    await reviewer.refreshHealth();
   },
 };
