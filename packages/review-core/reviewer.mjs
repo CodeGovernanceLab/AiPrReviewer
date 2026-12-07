@@ -29,12 +29,9 @@ export function resolveProviderOrder(env = {}, overrideOrder = null) {
         .split(',')
         .map(item => item.trim().toLowerCase())
         .filter(Boolean);
-  const valid = list.filter(name => API_CHAIN_PROVIDERS.includes(name));
+  const valid = [...new Set(list.filter(name => API_CHAIN_PROVIDERS.includes(name)))];
   if (!valid.length) return [...API_CHAIN_PROVIDERS];
-  // Append any remaining known providers so nothing configured is accidentally dropped.
-  for (const name of API_CHAIN_PROVIDERS) {
-    if (!valid.includes(name)) valid.push(name);
-  }
+  // Strictly honor an explicit REVIEW_PROVIDER_ORDER so operators can reorder or restrict providers.
   return valid;
 }
 

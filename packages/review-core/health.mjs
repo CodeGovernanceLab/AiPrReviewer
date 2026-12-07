@@ -164,17 +164,31 @@ export function classifySubscriptionWebhookSender(login = '') {
   return null;
 }
 
+const SUBSCRIPTION_QUOTA_PATTERNS = [
+  /\b(?:usage|spending|billing|monthly|daily|weekly)\s+limit\s+(?:reached|exceeded|hit)\b/i,
+  /\bquota\s+(?:exceeded|exhausted|reached)\b/i,
+  /\bout\s+of\s+(?:credits|quota|usage)\b/i,
+  /\binsufficient\s+(?:balance|credits|quota|funds)\b/i,
+  /\b(?:upgrade\s+your\s+plan|subscription\s+required|active\s+subscription\s+required)\b/i,
+  /\b(?:claude|codex)\s+(?:cannot\s+review|failed\s+to\s+run|rate\s+limit\s+exceeded)\b/i,
+];
+
 export function isSubscriptionQuotaOrErrorComment(body = '', login = '') {
   const text = String(body || '');
   const sub = classifySubscriptionWebhookSender(login);
   if (!sub || !text.trim()) return false;
-  if (/usage limit|rate limit|quota exceeded|out of credits|insufficient|billing|subscription required|upgrade your plan|cannot review|failed to run/i.test(text)) {
-    return true;
+  // Never misclassify a real structured review receipt as a quota error.
+  if (
+    text.includes('ai-review-receipt:v1')
+    || text.includes('codex-review-receipt:v1')
+    || /####\s+Findings/i.test(text)
+  ) {
+    return false;
   }
-  return false;
+  return SUBSCRIPTION_QUOTA_PATTERNS.some(re => re.test(text));
 }
 
-export function hasSubscriptionStartSignal({ comments = [], checkRuns = [], headSha = '', providers = [] }) {
+export function hasSubscriptionStartSignal({ comments = [], checkRuns = [], headSha = '', providers = [], sinceMs = 0 }) {
   const allowed = new Set((providers || []).map(p => String(p || '').trim().toLowerCase()));
   if (!allowed.size) return { started: false, completed: false, quotaError: false, providers: [] };
 
@@ -186,14 +200,21 @@ export function hasSubscriptionStartSignal({ comments = [], checkRuns = [], head
     const sub = classifySubscriptionWebhookSender(comment?.user?.login || '');
     if (!sub || !allowed.has(sub)) continue;
     const body = String(comment?.body || '');
+    const createdMs = comment?.created_at ? Date.parse(comment.created_at) : NaN;
+    const isRecent = sinceMs > 0 && Number.isFinite(createdMs) && createdMs >= sinceMs;
+    const mentionsHead = Boolean(targetSha) && (
+      body.toLowerCase().includes(targetSha.slice(0, 10))
+      || body.toLowerCase().includes(targetSha)
+    );
+    // Ignore stale comments from earlier commits unless they match current head or occurred after sinceMs.
+    if (targetSha && !mentionsHead && !isRecent) continue;
     if (isSubscriptionQuotaOrErrorComment(body, comment?.user?.login || '')) {
       return { started: false, completed: false, quotaError: true, providers: [sub] };
     }
-    const mentionsHead = !targetSha || body.toLowerCase().includes(targetSha.slice(0, 10)) || body.toLowerCase().includes(targetSha);
     if (body.includes('ai-review-receipt:v1') || body.includes('codex-review-receipt:v1')) {
-      if (mentionsHead) completedProviders.add(sub);
+      completedProviders.add(sub);
     } else if (body.includes('codex-review-state:v1') || /reviewing|working on|analyzing/i.test(body)) {
-      if (mentionsHead) startedProviders.add(sub);
+      startedProviders.add(sub);
     }
   }
 
@@ -231,7 +252,7 @@ export async function probeDeepSeekBalance({ apiKey, baseUrl = '' } = {}, fetchI
   if (rawBase) {
     try {
       const parsed = new URL(rawBase);
-      if (parsed.hostname !== 'api.deepseek.com') {
+      if (parsed.protocol !== 'https:' || parsed.hostname !== 'api.deepseek.com') {
         return { checked: false, reason: 'custom_base_url_skipped' };
       }
       balanceUrl = `${parsed.origin}/user/balance`;

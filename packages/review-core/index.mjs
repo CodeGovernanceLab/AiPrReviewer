@@ -6,7 +6,6 @@ export { createResilientReviewer, resolveProviderOrder } from './reviewer.mjs';
 export {
   buildReviewMessages,
   executeReviewWithFallback,
-  executeUnifiedReviewChain,
   hasOpenCodeCredentials,
   hasDeepSeekCredentials,
   hasGeminiCredentials,
@@ -37,4 +36,5 @@ export {
   formatReceiptComment,
   formatPrimaryUnavailableComment,
   formatFallbackUnavailableComment,
+  buildDeterministicNonCodeResult,
 } from './receipt.mjs';

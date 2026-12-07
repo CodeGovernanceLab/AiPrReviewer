@@ -1,4 +1,5 @@
 // Pure routing, diff trimming, receipt detection, and re-review helpers for review-core.
+import { isSubscriptionQuotaOrErrorComment } from './health.mjs';
 
 export const RECEIPT_MARKERS = [
   'ai-review-receipt:v1',
@@ -1527,8 +1528,7 @@ export function planPullRequestWebhook({ eventName, payload, mentionHandle, fall
       mentionHandle: effectiveHandle,
     });
     const primaryUnavailableSignal = Boolean(parsePrimaryUnavailableStatus(body));
-    const claudeQuotaSignal = /^claude(?:\[bot\])?$/i.test(login)
-      && /usage limit|rate limit|quota exceeded|out of credits|insufficient|billing|subscription required|upgrade your plan|cannot review|failed to run/i.test(body);
+    const claudeQuotaSignal = isSubscriptionQuotaOrErrorComment(body, login);
     if (!mentioned && !isCodexQuotaComment(body, login) && !claudeQuotaSignal && !primaryUnavailableSignal) {
       return { action: 'ignore', reason: 'Comment ignored' };
     }

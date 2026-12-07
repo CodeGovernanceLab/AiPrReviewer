@@ -4,10 +4,8 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const UNIFIED_PROVIDER_SECRETS_ANY = Object.freeze([
-  'OPENCODE_API_KEY',
   'DEEPSEEK_API_KEY',
   'GEMINI_API_KEY',
-  'GEMINI_AGENT_SERVICE_ACCOUNT_JSON',
 ]);
 
 export const TARGET_WORKERS = Object.freeze({
@@ -16,6 +14,7 @@ export const TARGET_WORKERS = Object.freeze({
     worker: 'qsl-pr-reviewer',
     githubAppIdEnv: 'GITHUB_APP_ID',
     expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_QSL',
+    healthKvIdEnv: 'REVIEW_HEALTH_KV_ID_QSL',
     providerSecrets: ['DEEPSEEK_API_KEY'],
     providerSecretsAnyOf: UNIFIED_PROVIDER_SECRETS_ANY,
   }),
@@ -24,6 +23,7 @@ export const TARGET_WORKERS = Object.freeze({
     worker: 'gdei-pr-reviewer',
     githubAppIdEnv: 'GITHUB_APP_ID',
     expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_GDEI',
+    healthKvIdEnv: 'REVIEW_HEALTH_KV_ID_GDEI',
     providerSecrets: ['DEEPSEEK_API_KEY'],
     providerSecretsAnyOf: UNIFIED_PROVIDER_SECRETS_ANY,
   }),
@@ -32,6 +32,7 @@ export const TARGET_WORKERS = Object.freeze({
     worker: 'pigbibi-pr-reviewer',
     githubAppIdEnv: 'GITHUB_APP_ID',
     expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_PIGBIBI',
+    healthKvIdEnv: 'REVIEW_HEALTH_KV_ID_PIGBIBI',
     providerSecrets: ['DEEPSEEK_API_KEY'],
     providerSecretsAnyOf: UNIFIED_PROVIDER_SECRETS_ANY,
   }),
@@ -40,6 +41,7 @@ export const TARGET_WORKERS = Object.freeze({
     worker: 'cgl-pr-reviewer',
     githubAppIdEnv: 'GITHUB_APP_ID',
     expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_CGL',
+    healthKvIdEnv: 'REVIEW_HEALTH_KV_ID_CGL',
     providerSecrets: ['DEEPSEEK_API_KEY'],
     providerSecretsAnyOf: UNIFIED_PROVIDER_SECRETS_ANY,
   }),
@@ -123,6 +125,15 @@ export function validateDeployPreconditions({
     );
   }
 
+  const healthKvId = String(
+    (spec.healthKvIdEnv ? env[spec.healthKvIdEnv] : '') || env.REVIEW_HEALTH_KV_ID || ''
+  ).trim();
+  if (healthKvId && !/^[0-9a-f]{32}$/i.test(healthKvId)) {
+    throw new Error(
+      `Refusing deploy of ${spec.worker}: REVIEW_HEALTH_KV_ID must be a 32-char hex Cloudflare KV namespace ID`
+    );
+  }
+
   if (!allowBootstrap) {
     const missingVariables = [spec.githubAppIdEnv, spec.agentProjectIdEnv]
       .filter(Boolean)
@@ -130,13 +141,6 @@ export function validateDeployPreconditions({
     if (missingVariables.length) {
       throw new Error(
         `Refusing deploy of ${spec.worker} to account ${accountId}: missing required variables [${missingVariables.join(', ')}]`
-      );
-    }
-
-    const healthKvId = String(env.REVIEW_HEALTH_KV_ID || '').trim();
-    if (healthKvId && !/^[0-9a-f]{32}$/i.test(healthKvId)) {
-      throw new Error(
-        `Refusing deploy of ${spec.worker}: REVIEW_HEALTH_KV_ID must be a 32-char hex Cloudflare KV namespace ID`
       );
     }
 
@@ -168,7 +172,7 @@ export function validateDeployPreconditions({
     ...spec,
     githubAppId: String(env[spec.githubAppIdEnv] || '').trim(),
     agentProjectId,
-    healthKvId: String(env.REVIEW_HEALTH_KV_ID || '').trim(),
+    healthKvId,
   };
 }
 

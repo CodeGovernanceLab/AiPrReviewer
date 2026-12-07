@@ -73,7 +73,7 @@ import {
   primaryCircuitCooldownMinutesFromEnv,
   syncDebounceSecondsFromEnv,
 } from '../../packages/review-core/route.mjs';
-import { formatReceiptComment, formatPrimaryUnavailableComment, formatFallbackUnavailableComment } from '../../packages/review-core/receipt.mjs';
+import { formatReceiptComment, formatPrimaryUnavailableComment, formatFallbackUnavailableComment, buildDeterministicNonCodeResult } from '../../packages/review-core/receipt.mjs';
 
 const primaryCircuitBreaker = new Map();
 
@@ -576,11 +576,13 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
 
     // Adaptive subscription yield: 0s wait when dormant; 45s start-signal probe only when active.
     if (unifiedMode && !forceProvider) {
-      const activeSubs = await step.do('check-active-subscriptions', async () => {
+      const subProbe = await step.do('check-active-subscriptions', async () => {
         const store = createHealthStore(this.env);
         const map = await store.read();
-        return activeSubscriptionProviders(map);
+        return { activeSubs: activeSubscriptionProviders(map), startedAtMs: Date.now() };
       });
+      const activeSubs = subProbe.activeSubs;
+      const sinceMs = subProbe.startedAtMs;
       if (activeSubs.length > 0) {
         const startProbeSeconds = parsePositiveIntSeconds(
           this.env.SUBSCRIPTION_START_PROBE_SECONDS,
@@ -594,13 +596,17 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
           const token = await getInstallationToken(jwt, installationId);
           const [ctx, checkRuns] = await Promise.all([
             fetchPrContext(owner, repo, prNumber, token),
-            fetchPrCheckRuns(owner, repo, headSha, token).catch(() => []),
+            fetchPrCheckRuns(owner, repo, headSha, token).catch(err => {
+              console.warn(`[ai-pr-reviewer] fetchPrCheckRuns failed (${err?.status || err?.message || 'unknown'})`);
+              return [];
+            }),
           ]);
           const signal = hasSubscriptionStartSignal({
             comments: ctx.comments,
             checkRuns,
             headSha,
             providers: activeSubs,
+            sinceMs,
           });
           if (signal.quotaError || !signal.started) {
             const store = createHealthStore(this.env);
@@ -627,13 +633,17 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
             const token = await getInstallationToken(jwt, installationId);
             const [ctx, checkRuns] = await Promise.all([
               fetchPrContext(owner, repo, prNumber, token),
-              fetchPrCheckRuns(owner, repo, headSha, token).catch(() => []),
+              fetchPrCheckRuns(owner, repo, headSha, token).catch(err => {
+                console.warn(`[ai-pr-reviewer] fetchPrCheckRuns failed (${err?.status || err?.message || 'unknown'})`);
+                return [];
+              }),
             ]);
             return hasSubscriptionStartSignal({
               comments: ctx.comments,
               checkRuns,
               headSha,
               providers: activeSubs,
+              sinceMs,
             });
           });
           if (finalSignal.completed) {
@@ -772,22 +782,13 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
     const skippedFiles = Array.isArray(reviewContext.skippedFiles) ? reviewContext.skippedFiles : [];
     const merged = batchResults.length
       ? mergeBatchVerdicts(batchResults)
-      : {
-          verdict: {
-            summary: assetFindings.length
-              ? `Deterministic static asset check flagged ${assetFindings.length} issue(s).`
-              : skippedAssets.length
-                ? `Deterministic static asset checks passed for ${skippedAssets.length} file(s); no code diff to review.`
-                : `Deterministic non-code check passed for ${skippedFiles.length} skipped lockfile/generated file(s); no code diff to review.`,
-            unresolved_findings: assetFindings.length > 0,
-            findings: [],
-          },
+      : buildDeterministicNonCodeResult({
           provider,
-          model: (assetFindings.length || skippedAssets.length)
-            ? 'deterministic-asset-check'
-            : 'deterministic-non-code-check',
-        };
-    if (assetFindings.length) {
+          assetFindings,
+          skippedAssets,
+          skippedFiles,
+        });
+    if (batchResults.length && assetFindings.length) {
       merged.verdict = {
         ...merged.verdict,
         unresolved_findings: true,

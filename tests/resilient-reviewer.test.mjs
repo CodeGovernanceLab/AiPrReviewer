@@ -11,6 +11,7 @@ import {
   isSubscriptionQuotaOrErrorComment,
   hasSubscriptionStartSignal,
   probeDeepSeekBalance,
+  buildDeterministicNonCodeResult,
 } from '../packages/review-core/index.mjs';
 import { planPullRequestWebhook } from '../packages/review-core/policy.mjs';
 
@@ -134,14 +135,28 @@ test('refreshHealth probes free DeepSeek /user/balance and expires stale OpenCod
   assert.deepEqual(r2.expired, ['opencode', 'deepseek']);
   assert.equal(r2.health.opencode.state, 'half_open');
 
-  // Custom proxy base URL skips DeepSeek /user/balance safely.
+  // Custom proxy base URL and plaintext HTTP are skipped safely.
   const skipped = await probeDeepSeekBalance({ apiKey: 'k', baseUrl: 'https://proxy.example.com/v1/chat/completions' });
   assert.deepEqual(skipped, { checked: false, reason: 'custom_base_url_skipped' });
+  const insecure = await probeDeepSeekBalance({ apiKey: 'k', baseUrl: 'http://api.deepseek.com/chat/completions' });
+  assert.deepEqual(insecure, { checked: false, reason: 'custom_base_url_skipped' });
 });
 
-test('resolveProviderOrder honors REVIEW_PROVIDER_ORDER and appends remaining providers', () => {
+test('resolveProviderOrder strictly honors explicit REVIEW_PROVIDER_ORDER without silently appending excluded providers', () => {
   assert.deepEqual(resolveProviderOrder({}), ['opencode', 'deepseek', 'gemini']);
-  assert.deepEqual(resolveProviderOrder({ REVIEW_PROVIDER_ORDER: 'gemini,deepseek' }), ['gemini', 'deepseek', 'opencode']);
+  assert.deepEqual(resolveProviderOrder({ REVIEW_PROVIDER_ORDER: 'gemini,deepseek' }), ['gemini', 'deepseek']);
+  assert.deepEqual(resolveProviderOrder({ REVIEW_PROVIDER_ORDER: 'gemini' }), ['gemini']);
+});
+
+test('buildDeterministicNonCodeResult produces clean non-code receipt for lockfile-only PRs', () => {
+  const res = buildDeterministicNonCodeResult({
+    provider: 'deepseek',
+    skippedFiles: [{ filename: 'package-lock.json', status: 'modified', additions: 6, deletions: 6 }],
+  });
+  assert.equal(res.provider, 'deepseek');
+  assert.equal(res.model, 'deterministic-non-code-check');
+  assert.equal(res.verdict.unresolved_findings, false);
+  assert.match(res.verdict.summary, /1 skipped lockfile/);
 });
 
 test('passive subscription auto-wake starts dormant (0s wait), wakes on bot review, and sleeps on silence or quota error', async () => {
@@ -173,14 +188,29 @@ test('passive subscription auto-wake starts dormant (0s wait), wakes on bot revi
   assert.equal(running.started, true);
   assert.equal(running.completed, false);
 
-  // Quota error comment -> quotaError: true AND planPullRequestWebhook dispatches immediately.
+  // Normal review prose mentioning "insufficient error handling" or "rate limit" must NOT trigger false quota error.
+  const normalReview = '### AI Code Review\n#### Findings\n- **[MEDIUM]** `api.js`: insufficient error handling on rate limit responses.';
+  assert.equal(isSubscriptionQuotaOrErrorComment(normalReview, 'claude[bot]'), false);
+
+  // Stale quota comment from an earlier commit (before sinceMs and not mentioning current head) must be ignored.
   const quotaBody = 'Claude usage limit reached for this billing period.';
   assert.equal(isSubscriptionQuotaOrErrorComment(quotaBody, 'claude[bot]'), true);
-  const quotaSignal = hasSubscriptionStartSignal({
-    comments: [{ user: { login: 'claude[bot]' }, body: quotaBody }],
+  const staleIgnored = hasSubscriptionStartSignal({
+    comments: [{ user: { login: 'claude[bot]' }, body: quotaBody, created_at: '2026-12-01T00:00:00Z' }],
     checkRuns: [],
     headSha: head,
     providers: ['claude'],
+    sinceMs: Date.parse('2026-12-07T00:00:00Z'),
+  });
+  assert.equal(staleIgnored.quotaError, false);
+
+  // Recent quota error comment after sinceMs -> quotaError: true AND planPullRequestWebhook dispatches immediately.
+  const quotaSignal = hasSubscriptionStartSignal({
+    comments: [{ user: { login: 'claude[bot]' }, body: quotaBody, created_at: '2026-12-07T00:01:00Z' }],
+    checkRuns: [],
+    headSha: head,
+    providers: ['claude'],
+    sinceMs: Date.parse('2026-12-07T00:00:00Z'),
   });
   assert.equal(quotaSignal.quotaError, true);
 

@@ -55,6 +55,10 @@ jobs:
           GDEI_OPENCODE_GITHUB_APP_ID: ${{ vars.GDEI_OPENCODE_GITHUB_APP_ID }}
           PIGBIBI_OPENCODE_GITHUB_APP_ID: ${{ vars.PIGBIBI_OPENCODE_GITHUB_APP_ID }}
           REVIEW_HEALTH_KV_ID: ${{ vars.REVIEW_HEALTH_KV_ID }}
+          REVIEW_HEALTH_KV_ID_QSL: ${{ vars.REVIEW_HEALTH_KV_ID_QSL }}
+          REVIEW_HEALTH_KV_ID_GDEI: ${{ vars.REVIEW_HEALTH_KV_ID_GDEI }}
+          REVIEW_HEALTH_KV_ID_PIGBIBI: ${{ vars.REVIEW_HEALTH_KV_ID_PIGBIBI }}
+          REVIEW_HEALTH_KV_ID_CGL: ${{ vars.REVIEW_HEALTH_KV_ID_CGL }}
           TARGET: ${{ inputs.target }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |

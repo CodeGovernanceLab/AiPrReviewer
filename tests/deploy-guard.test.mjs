@@ -192,11 +192,11 @@ test('sanitizeCloudflareApiToken trims valid tokens and rejects invalid header c
   assert.throws(() => sanitizeCloudflareApiToken('short'), /unexpected length/);
 });
 
-test('deploy guard supports unified providerSecretsAnyOf and optional REVIEW_HEALTH_KV_ID injection', () => {
+test('deploy guard supports unified providerSecretsAnyOf and optional per-target REVIEW_HEALTH_KV_ID injection', () => {
   const baseEnv = {
     CLOUDFLARE_ACCOUNT_ID: '00000000000000000000000000000001',
     GITHUB_APP_ID: '1234567',
-    REVIEW_HEALTH_KV_ID: '0123456789abcdef0123456789abcdef',
+    REVIEW_HEALTH_KV_ID_CGL: '0123456789abcdef0123456789abcdef',
   };
   const spec = validateDeployPreconditions({
     target: 'cgl',
@@ -205,10 +205,20 @@ test('deploy guard supports unified providerSecretsAnyOf and optional REVIEW_HEA
   });
   assert.equal(spec.healthKvId, '0123456789abcdef0123456789abcdef');
 
+  // OPENCODE_API_KEY alone (without model) is not sufficient on unified fallback targets.
   assert.throws(
     () => validateDeployPreconditions({
       target: 'cgl',
-      env: { ...baseEnv, REVIEW_HEALTH_KV_ID: 'not-a-valid-kv-id' },
+      env: baseEnv,
+      secretNames: ['GITHUB_WEBHOOK_SECRET', 'GITHUB_APP_PRIVATE_KEY', 'OPENCODE_API_KEY'],
+    }),
+    /missing required provider secrets/
+  );
+
+  assert.throws(
+    () => validateDeployPreconditions({
+      target: 'cgl',
+      env: { ...baseEnv, REVIEW_HEALTH_KV_ID_CGL: 'not-a-valid-kv-id' },
       secretNames: ['GITHUB_WEBHOOK_SECRET', 'GITHUB_APP_PRIVATE_KEY', 'GEMINI_API_KEY'],
     }),
     /REVIEW_HEALTH_KV_ID must be a 32-char hex/

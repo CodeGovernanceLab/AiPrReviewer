@@ -133,3 +133,25 @@ export function formatFallbackUnavailableComment({
     `\`fallback=${normalizedProvider}(${normalizedReason})\` — AI review blocked; restore provider quota or configure Gemini backup credentials.`,
   ].join('\n');
 }
+
+export function buildDeterministicNonCodeResult({
+  provider = 'deepseek',
+  assetFindings = [],
+  skippedAssets = [],
+  skippedFiles = [],
+} = {}) {
+  const hasAssets = assetFindings.length > 0 || skippedAssets.length > 0;
+  return {
+    verdict: {
+      summary: assetFindings.length
+        ? `Deterministic static asset check flagged ${assetFindings.length} issue(s).`
+        : skippedAssets.length
+          ? `Deterministic static asset checks passed for ${skippedAssets.length} file(s); no code diff to review.`
+          : `Deterministic non-code check passed for ${skippedFiles.length} skipped lockfile/generated file(s); no code diff to review.`,
+      unresolved_findings: assetFindings.length > 0,
+      findings: assetFindings.length ? [...assetFindings] : [],
+    },
+    provider,
+    model: hasAssets ? 'deterministic-asset-check' : 'deterministic-non-code-check',
+  };
+}
