@@ -6,11 +6,16 @@ compatibility_date = "2026-01-01"
 AI_REVIEW_PROVIDER = "deepseek"
 AI_REVIEW_PROVIDER_ROLE = "fallback"
 DEEPSEEK_MODEL = "deepseek-flash"
+OPENCODE_MODEL = "glm-5.3"
 REVIEWER_LOGIN = "pigbibi-ai-reviewer[bot]"
 FALLBACK_GRACE_MINUTES = "10"
+SYNC_DEBOUNCE_SECONDS = "20"
 REVIEW_MENTION_HANDLE = "@pigbibi-ai-reviewer review"
 REVIEW_OWNER_LOGINS = "Pigbibi"
 TRUSTED_REVIEWERS_JSON = '{"pigbibi-opencode-reviewer[bot]":["opencode"]}'
+
+[triggers]
+crons = ["*/15 * * * *"]
 
 [[workflows]]
 name = "pigbibi-pr-review-workflow"

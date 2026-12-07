@@ -619,59 +619,102 @@ export function mergeCrossReviewVerdicts(primaryResult, secondaryResult) {
   };
 }
 
+export function hasGeminiCredentials(env = {}) {
+  const apiKey = String(env?.GEMINI_API_KEY || '').trim();
+  const projectId = String(env?.GEMINI_AGENT_PROJECT_ID || '').trim();
+  const serviceAccountJson = String(env?.GEMINI_AGENT_SERVICE_ACCOUNT_JSON || '').trim();
+  return Boolean(apiKey || (projectId && serviceAccountJson));
+}
+
+export function hasOpenCodeCredentials(env = {}) {
+  const apiKey = String(env?.OPENCODE_API_KEY || '').trim();
+  const model = String(env?.OPENCODE_MODEL || '').trim();
+  return Boolean(apiKey && model && !/^replace-with-/i.test(model) && !/deepseek/i.test(model));
+}
+
+export function hasDeepSeekCredentials(env = {}) {
+  return Boolean(String(env?.DEEPSEEK_API_KEY || '').trim());
+}
+
+export function isUnifiedChainConfigured(env = {}) {
+  const explicit = String(env?.AI_REVIEW_MODE || '').trim().toLowerCase();
+  if (explicit === 'unified') return true;
+  if (explicit === 'single') return false;
+  const configuredCount = [
+    hasOpenCodeCredentials(env),
+    hasDeepSeekCredentials(env),
+    hasGeminiCredentials(env),
+  ].filter(Boolean).length;
+  return configuredCount >= 2;
+}
+
+function isFallbackEligibleDeepSeekError(error) {
+  if (!error) return false;
+  if (isQuotaExhaustedError(error) || error?.retryable === true) return true;
+  const status = Number(error?.status);
+  return status === 402 || status === 429 || (status >= 500 && status <= 599);
+}
+
+async function runConfiguredGeminiReview({ env, messages, getGcpToken = getGcpAccessToken }, fetchImpl = fetch) {
+  const model = String(env.GEMINI_MODEL || '').trim() || 'gemini-3.8-flash';
+  const agentModel = String(env.GEMINI_AGENT_MODEL || '').trim();
+  const fallbackModel = String(env.GEMINI_FALLBACK_MODEL || '').trim();
+  const fallbackModels = fallbackModel && fallbackModel !== model ? [fallbackModel] : [];
+  const projectId = String(env.GEMINI_AGENT_PROJECT_ID || '').trim();
+  const serviceAccountJson = String(env.GEMINI_AGENT_SERVICE_ACCOUNT_JSON || '').trim();
+  if (Boolean(projectId) !== Boolean(serviceAccountJson)) {
+    throw new Error('Agent Platform requires GEMINI_AGENT_PROJECT_ID and GEMINI_AGENT_SERVICE_ACCOUNT_JSON');
+  }
+  const agentPlatformConfigured = Boolean(projectId && serviceAccountJson);
+  if (agentPlatformConfigured && !agentModel) {
+    throw new Error('Agent Platform requires GEMINI_AGENT_MODEL');
+  }
+  const hasStudioKey = Boolean(String(env.GEMINI_API_KEY || '').trim());
+  const studioCandidates = (!agentPlatformConfigured || hasStudioKey)
+    ? [model, ...fallbackModels].map(selectedModel => ({ model: selectedModel, useAgentPlatform: false }))
+    : [];
+  const candidates = (agentPlatformConfigured
+    ? [{ model: agentModel, useAgentPlatform: true }, ...studioCandidates]
+    : studioCandidates)
+    .filter((candidate, index, values) => values.findIndex(value => (
+      value.model === candidate.model
+      && value.useAgentPlatform === candidate.useAgentPlatform
+    )) === index);
+
+  for (let index = 0; index < candidates.length; index += 1) {
+    const { model: selectedModel, useAgentPlatform: primaryAgentCall } = candidates[index];
+    try {
+      const token = primaryAgentCall
+        ? await getGcpToken(serviceAccountJson, fetchImpl)
+        : undefined;
+      if (primaryAgentCall && token?.projectId !== projectId) {
+        throw new Error('Agent Platform service account project does not match GEMINI_AGENT_PROJECT_ID');
+      }
+      const verdict = await runGeminiReview({
+        apiKey: env.GEMINI_API_KEY,
+        accessToken: token?.accessToken,
+        baseUrl: primaryAgentCall ? undefined : env.GEMINI_BASE_URL,
+        model: selectedModel,
+        messages,
+        projectId: primaryAgentCall ? projectId : undefined,
+        location: env.GEMINI_AGENT_LOCATION || 'global',
+      }, fetchImpl);
+      return { verdict, provider: 'gemini', model: selectedModel };
+    } catch (error) {
+      const retryable = error?.retryable === true || error?.status === 429 || error?.status === 503;
+      if (!retryable || index === candidates.length - 1) throw error;
+    }
+  }
+  throw new Error('No Gemini review candidates configured');
+}
+
 export async function executeReviewWithFallback(
   { env, messages, getGcpToken = getGcpAccessToken, repo, project, pr, prNumber, headSha, crossReview = false },
   fetchImpl = fetch
 ) {
   const provider = String(env.AI_REVIEW_PROVIDER || 'deepseek').trim().toLowerCase();
   if (provider === 'gemini') {
-    const model = String(env.GEMINI_MODEL || '').trim() || 'gemini-3.8-flash';
-    const agentModel = String(env.GEMINI_AGENT_MODEL || '').trim();
-    const fallbackModel = String(env.GEMINI_FALLBACK_MODEL || '').trim();
-    const fallbackModels = fallbackModel && fallbackModel !== model ? [fallbackModel] : [];
-    const projectId = String(env.GEMINI_AGENT_PROJECT_ID || '').trim();
-    const serviceAccountJson = String(env.GEMINI_AGENT_SERVICE_ACCOUNT_JSON || '').trim();
-    if (Boolean(projectId) !== Boolean(serviceAccountJson)) {
-      throw new Error('Agent Platform requires GEMINI_AGENT_PROJECT_ID and GEMINI_AGENT_SERVICE_ACCOUNT_JSON');
-    }
-    const agentPlatformConfigured = Boolean(projectId && serviceAccountJson);
-    if (agentPlatformConfigured && !agentModel) {
-      throw new Error('Agent Platform requires GEMINI_AGENT_MODEL');
-    }
-    const studioCandidates = [model, ...fallbackModels]
-      .map(selectedModel => ({ model: selectedModel, useAgentPlatform: false }));
-    const candidates = (agentPlatformConfigured
-      ? [{ model: agentModel, useAgentPlatform: true }, ...studioCandidates]
-      : studioCandidates)
-      .filter((candidate, index, values) => values.findIndex(value => (
-        value.model === candidate.model
-        && value.useAgentPlatform === candidate.useAgentPlatform
-      )) === index);
-
-    for (let index = 0; index < candidates.length; index += 1) {
-      const { model: selectedModel, useAgentPlatform: primaryAgentCall } = candidates[index];
-      try {
-        const token = primaryAgentCall
-          ? await getGcpToken(serviceAccountJson, fetchImpl)
-          : undefined;
-        if (primaryAgentCall && token?.projectId !== projectId) {
-          throw new Error('Agent Platform service account project does not match GEMINI_AGENT_PROJECT_ID');
-        }
-        const verdict = await runGeminiReview({
-          apiKey: env.GEMINI_API_KEY,
-          accessToken: token?.accessToken,
-          baseUrl: primaryAgentCall ? undefined : env.GEMINI_BASE_URL,
-          model: selectedModel,
-          messages,
-          projectId: primaryAgentCall ? projectId : undefined,
-          location: env.GEMINI_AGENT_LOCATION || 'global',
-        }, fetchImpl);
-        return { verdict, provider, model: selectedModel };
-      } catch (error) {
-        const retryable = error?.retryable === true || error?.status === 429 || error?.status === 503;
-        if (!retryable || index === candidates.length - 1) throw error;
-      }
-    }
+    return runConfiguredGeminiReview({ env, messages, getGcpToken }, fetchImpl);
   }
   if (provider === 'opencode') {
     const model = assertOpenCodeModel(env.OPENCODE_MODEL);
@@ -703,15 +746,30 @@ export async function executeReviewWithFallback(
     return { verdict, provider, model };
   }
   if (provider !== 'deepseek') throw new Error(`Unsupported API review provider: ${provider}`);
-  if (!env.DEEPSEEK_API_KEY) throw new Error('No DeepSeek review credentials configured');
+  const geminiBackupReady = hasGeminiCredentials(env);
+  if (!env.DEEPSEEK_API_KEY) {
+    if (geminiBackupReady) {
+      const geminiRes = await runConfiguredGeminiReview({ env, messages, getGcpToken }, fetchImpl);
+      return { verdict: geminiRes.verdict, provider, model: `gemini:${geminiRes.model}` };
+    }
+    throw new Error('No DeepSeek review credentials configured');
+  }
   const model = env.DEEPSEEK_MODEL || 'deepseek-flash';
-  const verdict = await runDeepSeekReview({
-    apiKey: env.DEEPSEEK_API_KEY,
-    baseUrl: env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com/chat/completions',
-    model,
-    messages,
-  }, fetchImpl);
-  return { verdict, provider, model };
+  try {
+    const verdict = await runDeepSeekReview({
+      apiKey: env.DEEPSEEK_API_KEY,
+      baseUrl: env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com/chat/completions',
+      model,
+      messages,
+    }, fetchImpl);
+    return { verdict, provider, model };
+  } catch (error) {
+    if (geminiBackupReady && isFallbackEligibleDeepSeekError(error)) {
+      const geminiRes = await runConfiguredGeminiReview({ env, messages, getGcpToken }, fetchImpl);
+      return { verdict: geminiRes.verdict, provider, model: `gemini:${geminiRes.model}` };
+    }
+    throw error;
+  }
 }
 
 
