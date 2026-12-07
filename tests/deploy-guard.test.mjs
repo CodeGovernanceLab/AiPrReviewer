@@ -130,6 +130,10 @@ test('unified org wrangler configs use OpenCode primary with multi-provider fall
     assert.ok(configuredModel.trim(), 'OPENCODE_MODEL must be present and non-empty');
     const deepseekModel = /DEEPSEEK_MODEL = "([^"]*)"/.exec(unified)?.[1] || '';
     assert.match(deepseekModel, /^deepseek-[a-z0-9._-]+$/i, 'DEEPSEEK_MODEL must be a configured DeepSeek model');
+    const geminiModel = /GEMINI_MODEL = "([^"]*)"/.exec(unified)?.[1] || '';
+    assert.match(geminiModel, /^gemini-\d+(?:\.\d+)*-(?:flash|hydrogen)$/i, 'GEMINI_MODEL must be a configured Gemini Flash model');
+    const geminiFallback = /GEMINI_FALLBACK_MODEL = "([^"]*)"/.exec(unified)?.[1] || '';
+    assert.match(geminiFallback, /^gemini-\d+(?:\.\d+)*-flash-lite$/i, 'GEMINI_FALLBACK_MODEL must be a configured Gemini Flash-Lite model');
     assert.match(unified, /crons = \["\*\/15 \* \* \* \*"\]/);
     assert.doesNotMatch(unified, /opencode-reviewer\[bot\]/);
 
