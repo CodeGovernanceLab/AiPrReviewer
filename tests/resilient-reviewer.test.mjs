@@ -46,13 +46,14 @@ test('createResilientReviewer fails over opencode -> deepseek -> gemini in 0ms a
   const calls = [];
   const fetchImpl = async (url) => {
     calls.push(url);
-    if (url.includes('opencode')) {
+    const parsed = new URL(url);
+    if (parsed.hostname.endsWith('opencode.ai')) {
       return new Response('quota exceeded', { status: 429 });
     }
-    if (url.includes('deepseek.com/chat/completions')) {
+    if (parsed.hostname === 'api.deepseek.com' && parsed.pathname === '/chat/completions') {
       return new Response('Insufficient Balance', { status: 402 });
     }
-    if (url.includes('generativelanguage.googleapis.com')) {
+    if (parsed.hostname === 'generativelanguage.googleapis.com') {
       return new Response(JSON.stringify({
         candidates: [{ content: { parts: [{ text: '{"summary":"Gemini clean","unresolved_findings":false,"findings":[]}' }] } }],
       }), { status: 200 });
@@ -88,7 +89,7 @@ test('createResilientReviewer fails over opencode -> deepseek -> gemini in 0ms a
   });
   assert.equal(second.actualProvider, 'gemini');
   assert.equal(calls.length, 1);
-  assert.match(calls[0], /generativelanguage\.googleapis\.com/);
+  assert.equal(new URL(calls[0]).hostname, 'generativelanguage.googleapis.com');
   assert.equal(second.attempts[0].status, 'skipped_down');
   assert.equal(second.attempts[1].status, 'skipped_down');
   assert.equal(second.attempts[2].status, 'ok');

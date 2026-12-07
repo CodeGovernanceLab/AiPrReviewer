@@ -3396,10 +3396,11 @@ test('DeepSeek quota exhaustion automatically falls back to configured Gemini AI
     },
     async (url) => {
       studioCalls.push(url);
-      if (url.includes('deepseek.com')) {
+      const { hostname } = new URL(url);
+      if (hostname === 'api.deepseek.com') {
         return new Response(JSON.stringify({ error: { message: 'Insufficient Balance' } }), { status: 402 });
       }
-      if (url.includes('generativelanguage.googleapis.com')) {
+      if (hostname === 'generativelanguage.googleapis.com') {
         return new Response(JSON.stringify({
           candidates: [{ content: { parts: [{ text: '{"summary":"Gemini backup clean","unresolved_findings":false,"findings":[]}' }] } }],
         }), { status: 200 });
@@ -3428,10 +3429,11 @@ test('DeepSeek quota exhaustion automatically falls back to configured Gemini AI
     },
     async (url) => {
       gcpCalls.push(url);
-      if (url.includes('deepseek.com')) {
+      const { hostname } = new URL(url);
+      if (hostname === 'api.deepseek.com') {
         return new Response('rate limited', { status: 429 });
       }
-      if (url.includes('aiplatform.googleapis.com')) {
+      if (hostname === 'aiplatform.googleapis.com') {
         return new Response(JSON.stringify({
           candidates: [{ content: { parts: [{ text: '{"summary":"GCP Gemini clean","unresolved_findings":false,"findings":[]}' }] } }],
         }), { status: 200 });
