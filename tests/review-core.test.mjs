@@ -3676,8 +3676,8 @@ test('evaluateBaseMergeCarryForward carries forward clean review on unrelated ba
   });
   assert.equal(evilSha.carryForward, false);
 
-  // Overlapping PR file, same directory, build manifest, or governance policy -> rejected
-  for (const riskyPath of ['src/life/feature.ts', 'src/life/helper.ts', 'package.json', '.github/governance/policy.json', 'AGENTS.md']) {
+  // Overlapping PR file, same directory, build manifest, or governance/reviewer policy -> rejected
+  for (const riskyPath of ['src/life/feature.ts', 'src/life/helper.ts', 'package.json', '.github/governance/policy.json', 'AGENTS.md', 'packages/review-core/policy.mjs', 'adapters/cloudflare-workflow/worker.mjs']) {
     const f = { filename: riskyPath, status: 'modified', sha: wfSha };
     const res = evaluateBaseMergeCarryForward({
       previousReview,
@@ -3690,6 +3690,29 @@ test('evaluateBaseMergeCarryForward carries forward clean review on unrelated ba
     });
     assert.equal(res.carryForward, false, `${riskyPath} must not carry forward`);
   }
+
+  // Root-level code sibling triggers drift, while root README.md does not; missing coverage fails closed
+  assert.equal(isBaseDriftRelevant({
+    baseCompare: { status: 'ahead', files: [{ filename: 'config.js' }] },
+    prFiles: [{ filename: 'index.js' }],
+  }), true);
+  assert.equal(isBaseDriftRelevant({
+    baseCompare: { status: 'ahead', files: [{ filename: 'README.md' }] },
+    prFiles: [{ filename: 'index.js' }],
+  }), false);
+  assert.equal(isBaseDriftRelevant({
+    baseCompare: { status: 'ahead', files: [{ filename: 'package.json' }] },
+    prFiles: [{ filename: 'docs/guide.md' }],
+  }), true);
+  assert.equal(evaluateBaseMergeCarryForward({
+    previousReview: { ...previousReview, coverage: '' },
+    headSha: newHead,
+    headCommit: cleanHeadCommit,
+    baseSha,
+    headCompare: cleanCompare,
+    baseCompare: cleanCompare,
+    prFiles,
+  }).carryForward, false);
 
   // Unresolved prior review or non-merge commit -> rejected
   assert.equal(evaluateBaseMergeCarryForward({
