@@ -2747,7 +2747,10 @@ test('isLowRiskAutomatedPr detects low-risk bots/chores while preserving high-ri
 });
 
 test('shouldSkipLowRiskBotPr only skips safe single-dep Dependabot minor/patch and never deadlocks docs or governance PRs', () => {
-  const pkgFiles = [{ filename: 'package.json' }, { filename: 'package-lock.json' }];
+  const pkgFiles = [
+    { filename: 'package.json', status: 'modified' },
+    { filename: 'package-lock.json', status: 'modified' },
+  ];
   // Safe single-dep Dependabot patch, minor, and 0.x patch -> skip allowed
   assert.equal(shouldSkipLowRiskBotPr({
     pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump lodash from 4.17.20 to 4.17.21' },
@@ -2761,29 +2764,59 @@ test('shouldSkipLowRiskBotPr only skips safe single-dep Dependabot minor/patch a
   }), true);
   assert.equal(shouldSkipLowRiskBotPr({
     pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump firstrade from 0.0.39 to 0.0.41' },
-    files: [{ filename: 'requirements.txt' }],
+    files: [{ filename: 'requirements.txt', status: 'modified' }],
     requiredProviders: 1,
   }), true);
   assert.equal(shouldSkipLowRiskBotPr({
     pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump lodash from 4.17.20 to 4.17.21 in /web/app' },
-    files: [{ filename: 'web/app/package.json' }, { filename: 'web/app/package-lock.json' }],
+    files: [
+      { filename: 'web/app/package.json', status: 'modified' },
+      { filename: 'web/app/package-lock.json', status: 'modified' },
+    ],
     requiredProviders: 1,
   }), true);
 
-  // Non-dependency files, protected dirs (.github/, docs/CODEOWNERS), or renamed protected files -> never skip
+  // Removed, added, renamed, or missing status -> never skip
   assert.equal(shouldSkipLowRiskBotPr({
     pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump lodash from 4.17.20 to 4.17.21' },
-    files: [{ filename: 'package.json' }, { filename: 'src/index.js' }],
+    files: [{ filename: 'package-lock.json', status: 'removed' }],
+    requiredProviders: 1,
+  }), false);
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump lodash from 4.17.20 to 4.17.21' },
+    files: [{ filename: 'package.json', status: 'renamed', previous_filename: 'old/package.json' }],
+    requiredProviders: 1,
+  }), false);
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump lodash from 4.17.20 to 4.17.21' },
+    files: [{ filename: 'package.json', status: 'added' }],
+    requiredProviders: 1,
+  }), false);
+
+  // Non-dependency files, protected dirs (.github/, docs/), or same/downgrade version -> never skip
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump lodash from 4.17.20 to 4.17.21' },
+    files: [{ filename: 'package.json', status: 'modified' }, { filename: 'src/index.js', status: 'modified' }],
     requiredProviders: 1,
   }), false);
   assert.equal(shouldSkipLowRiskBotPr({
     pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump pyyaml from 6.0.3 to 6.0.4 in /.github' },
-    files: [{ filename: '.github/requirements.txt' }],
+    files: [{ filename: '.github/requirements.txt', status: 'modified' }],
     requiredProviders: 1,
   }), false);
   assert.equal(shouldSkipLowRiskBotPr({
     pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump lodash from 4.17.20 to 4.17.21' },
-    files: [{ filename: 'package.json', previous_filename: 'docs/CODEOWNERS' }],
+    files: [{ filename: 'docs/package.json', status: 'modified' }],
+    requiredProviders: 1,
+  }), false);
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump lodash from 4.17.21 to 4.17.20' },
+    files: pkgFiles,
+    requiredProviders: 1,
+  }), false);
+  assert.equal(shouldSkipLowRiskBotPr({
+    pr: { user: { login: 'dependabot[bot]' }, title: 'chore(deps): bump lodash from 4.17.21 to 4.17.21' },
+    files: pkgFiles,
     requiredProviders: 1,
   }), false);
   // Multiple bumps in title or pre-release tags -> never skip

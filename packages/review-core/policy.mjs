@@ -1165,7 +1165,7 @@ export function isLowRiskAutomatedPr({ pr = {}, files = [], requiredProviders = 
   });
 }
 
-const SKIP_FORBIDDEN_PATH_RE = /^(?:\.github\/|governance\/|(?:docs\/)?CODEOWNERS$)/i;
+const SKIP_FORBIDDEN_PATH_RE = /^(?:\.github\/|governance\/|docs\/|CODEOWNERS$)/i;
 const SAFE_DEPENDENCY_FILE_RE = /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|npm-shrinkwrap\.json|pyproject\.toml|uv\.lock|poetry\.lock|Pipfile(?:\.lock)?|requirements(?:-[A-Za-z0-9_.-]+)?\.txt|Cargo\.toml|Cargo\.lock|go\.mod|go\.sum|Gemfile(?:\.lock)?|Package\.swift|Package\.resolved|build\.gradle(?:\.kts)?|libs\.versions\.toml|pom\.xml|composer\.json|composer\.lock|pubspec\.yaml|pubspec\.lock)$/;
 const STRICT_SINGLE_SEMVER_TITLE_RE = /^(?:(?:chore|build|deps)(?:\([^)]+\))?:\s*)?(?:bump|update)\s+[^\s]+(?:\s+requirement)?\s+from\s+v?(\d+)\.(\d+)(?:\.(\d+))?\s+to\s+v?(\d+)\.(\d+)(?:\.(\d+))?(?:\s+in\s+\S+)?\s*$/i;
 
@@ -1179,9 +1179,9 @@ function isSafeDependencyFilePath(path) {
  * Strict fail-closed skip predicate for SKIP_LOW_RISK_BOT_PRS.
  * Never skips human/builder docs/*, markdown-only, or governance pin PRs
  * (which may still be required by PrGovernance when r0_paths is empty or by
- * private merge gates). Only skips single-dependency Dependabot patch/minor
- * updates (and 0.x patch-only) whose changed files (including previous paths
- * on rename) are strictly dependency manifests/lockfiles outside protected dirs.
+ * private merge gates). Only skips single-dependency Dependabot upward
+ * patch/minor updates (and 0.x patch-only) modifying dependency manifests or
+ * lockfiles outside protected/docs dirs.
  */
 export function shouldSkipLowRiskBotPr({ pr = {}, files = [], requiredProviders = 1 } = {}) {
   if (requiredProviders > 1) return false;
@@ -1189,18 +1189,23 @@ export function shouldSkipLowRiskBotPr({ pr = {}, files = [], requiredProviders 
   if (author !== 'dependabot[bot]') return false;
   if (!Array.isArray(files) || files.length === 0) return false;
   for (const f of files) {
+    if (f?.status !== 'modified') return false;
     if (!isSafeDependencyFilePath(f?.filename)) return false;
-    if (f?.previous_filename && !isSafeDependencyFilePath(f.previous_filename)) return false;
+    if (f?.previous_filename) return false;
   }
   const title = String(pr?.title || '').trim();
   const m = STRICT_SINGLE_SEMVER_TITLE_RE.exec(title);
   if (!m) return false;
   const majorFrom = Number(m[1]);
   const minorFrom = Number(m[2]);
+  const patchFrom = Number(m[3] || 0);
   const majorTo = Number(m[4]);
   const minorTo = Number(m[5]);
+  const patchTo = Number(m[6] || 0);
   if (majorFrom !== majorTo) return false;
   if (majorFrom === 0 && minorFrom !== minorTo) return false;
+  if (minorTo < minorFrom) return false;
+  if (minorTo === minorFrom && patchTo <= patchFrom) return false;
   return true;
 }
 
