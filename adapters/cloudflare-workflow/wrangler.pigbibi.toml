@@ -14,6 +14,7 @@ REVIEWER_LOGIN = "pigbibi-ai-reviewer[bot]"
 SYNC_DEBOUNCE_SECONDS = "20"
 REVIEW_MENTION_HANDLE = "@pigbibi-ai-reviewer review"
 REVIEW_OWNER_LOGINS = "Pigbibi"
+SKIP_LOW_RISK_BOT_PRS = "true"
 
 [triggers]
 crons = ["*/15 * * * *"]
