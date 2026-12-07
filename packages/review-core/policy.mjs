@@ -749,6 +749,10 @@ export function findPreviousReview(comments, { headSha = '', trustedLogins = [] 
       headSha: commitSha,
       findings: parseReceiptFindings(comment.body),
       updatedAt: comment.updated_at || comment.created_at || null,
+      unresolvedFindings: review.unresolved_findings !== false,
+      coverage: String(review.coverage || '').trim().toLowerCase() || 'complete',
+      provider: String(review.provider || '').trim().toLowerCase(),
+      model: String(review.model || '').trim(),
     };
     newestAt = rank;
   }
@@ -895,6 +899,157 @@ export async function fetchCompareDiff(
     diffText: compared.diffText,
     changedFiles: compared.changedFiles,
   };
+}
+
+const BASE_REVIEW_DEPENDENCY_RE = /^(?:\.github\/governance\/|governance\/(?:policy\.json|merge_gate\.py)|(?:docs\/|\.github\/)?CODEOWNERS$|AGENTS\.md$|CLAUDE\.md$|policy\.(?:schema|default)\.json$|\.github\/pull_request_template\.md$|\.github\/PULL_REQUEST_TEMPLATE\/)/i;
+const BASE_BUILD_MANIFEST_RE = /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|npm-shrinkwrap\.json|pyproject\.toml|uv\.lock|poetry\.lock|Pipfile(?:\.lock)?|requirements(?:-[A-Za-z0-9_.-]+)?\.txt|Cargo\.toml|Cargo\.lock|go\.mod|go\.sum|Gemfile(?:\.lock)?|Package\.swift|Package\.resolved|Podfile(?:\.lock)?|build\.gradle(?:\.kts)?|settings\.gradle(?:\.kts)?|libs\.versions\.toml|pom\.xml|tsconfig(?:\.[A-Za-z0-9_.-]+)?\.json)$/i;
+const BASE_NON_CODE_PATH_RE = /^(?:\.github\/workflows\/|docs\/)|(?:\.(?:md|txt|rst))$/i;
+
+function normalizedFilePaths(files) {
+  const out = [];
+  for (const f of Array.isArray(files) ? files : []) {
+    for (const raw of [f?.filename, f?.previous_filename]) {
+      const clean = String(raw || '').trim().replace(/^\.\//, '');
+      if (clean) out.push(clean);
+    }
+  }
+  return out;
+}
+
+function parentDirectory(filePath) {
+  const idx = filePath.lastIndexOf('/');
+  return idx > 0 ? filePath.slice(0, idx) : '';
+}
+
+export function isBaseDriftRelevant({ baseCompare, prFiles } = {}) {
+  if (!baseCompare || typeof baseCompare !== 'object') return true;
+  if (String(baseCompare.status || '').trim().toLowerCase() !== 'ahead') return true;
+  if (!Array.isArray(baseCompare.files) || baseCompare.files.length === 0 || baseCompare.files.length >= 300) return true;
+  if (!Array.isArray(prFiles) || prFiles.length === 0) return true;
+
+  const basePaths = normalizedFilePaths(baseCompare.files);
+  const prPaths = normalizedFilePaths(prFiles);
+  if (!basePaths.length || !prPaths.length) return true;
+
+  const prPathSet = new Set(prPaths);
+  for (const p of basePaths) {
+    if (prPathSet.has(p)) return true;
+    if (BASE_REVIEW_DEPENDENCY_RE.test(p)) return true;
+  }
+
+  const prCodePaths = prPaths.filter(p => !BASE_NON_CODE_PATH_RE.test(p));
+  if (prCodePaths.length > 0) {
+    const prDirs = new Set(prCodePaths.map(parentDirectory).filter(Boolean));
+    for (const p of basePaths) {
+      if (BASE_BUILD_MANIFEST_RE.test(p)) return true;
+      const dir = parentDirectory(p);
+      if (dir && prDirs.has(dir)) return true;
+    }
+  }
+  return false;
+}
+
+export function evaluateBaseMergeCarryForward({
+  previousReview,
+  headSha = '',
+  headCommit,
+  baseSha = '',
+  headCompare,
+  baseCompare,
+  prFiles = [],
+} = {}) {
+  if (!previousReview?.headSha) return { carryForward: false, reason: 'no_previous_review' };
+  if (headSha && previousReview.headSha === headSha) return { carryForward: false, reason: 'same_head' };
+  if (previousReview.unresolvedFindings !== false) return { carryForward: false, reason: 'previous_unresolved' };
+  if (String(previousReview.coverage || '').trim().toLowerCase() !== 'complete') {
+    return { carryForward: false, reason: 'previous_partial' };
+  }
+  const hasBlockingFinding = (Array.isArray(previousReview.findings) ? previousReview.findings : [])
+    .some(f => BLOCKING_SEVERITIES.has(String(f?.severity || 'medium').trim().toLowerCase()));
+  if (hasBlockingFinding) return { carryForward: false, reason: 'previous_blocking_findings' };
+
+  const parents = Array.isArray(headCommit?.parents) ? headCommit.parents.map(p => String(p?.sha || '').trim()) : [];
+  if (parents.length !== 2 || parents[0] !== previousReview.headSha || !baseSha || parents[1] !== baseSha) {
+    return { carryForward: false, reason: 'not_clean_base_merge' };
+  }
+  if (!headCompare || String(headCompare.status || '').trim().toLowerCase() !== 'ahead') {
+    return { carryForward: false, reason: 'head_compare_not_ahead' };
+  }
+  if (!Array.isArray(headCompare.files) || headCompare.files.length === 0 || headCompare.files.length >= 300) {
+    return { carryForward: false, reason: 'head_compare_invalid' };
+  }
+  if (isBaseDriftRelevant({ baseCompare, prFiles })) {
+    return { carryForward: false, reason: 'base_drift_relevant' };
+  }
+  if (headCompare.files.length !== baseCompare.files.length) {
+    return { carryForward: false, reason: 'merge_file_count_mismatch' };
+  }
+
+  // Evil-merge protection: every file changed between previousHead and newHead
+  // must match the exact (status, sha, previous_filename) of baseCompare.files.
+  const baseFileMap = new Map();
+  for (const bf of baseCompare.files) {
+    const name = String(bf?.filename || '').trim();
+    if (!name || baseFileMap.has(name)) return { carryForward: false, reason: 'base_file_invalid' };
+    baseFileMap.set(name, {
+      status: String(bf?.status || '').trim(),
+      sha: String(bf?.sha || '').trim(),
+      previous: String(bf?.previous_filename || '').trim(),
+    });
+  }
+  for (const hf of headCompare.files) {
+    const name = String(hf?.filename || '').trim();
+    const expected = baseFileMap.get(name);
+    if (!expected) return { carryForward: false, reason: 'extra_merge_file' };
+    if (String(hf?.status || '').trim() !== expected.status) return { carryForward: false, reason: 'merge_status_mismatch' };
+    if (!expected.sha || String(hf?.sha || '').trim() !== expected.sha) return { carryForward: false, reason: 'merge_sha_mismatch' };
+    if (String(hf?.previous_filename || '').trim() !== expected.previous) return { carryForward: false, reason: 'merge_rename_mismatch' };
+  }
+  return {
+    carryForward: true,
+    fromHeadSha: previousReview.headSha,
+    baseFilesCount: baseCompare.files.length,
+  };
+}
+
+export async function fetchBaseMergeEvidence(
+  { owner, repo, previousHeadSha, headSha, baseSha, token },
+  fetchImpl = fetch
+) {
+  if (
+    !owner || !repo ||
+    !COMPARE_SHA_RE.test(String(previousHeadSha || '')) ||
+    !COMPARE_SHA_RE.test(String(headSha || '')) ||
+    !COMPARE_SHA_RE.test(String(baseSha || ''))
+  ) {
+    return null;
+  }
+  const headers = {
+    Accept: 'application/vnd.github+json',
+    Authorization: `Bearer ${token}`,
+    'User-Agent': 'ai-pr-reviewer/1.0',
+    'X-GitHub-Api-Version': '2022-11-28',
+  };
+  const ghJson = async (path) => {
+    const res = await fetchImpl(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}${path}`, { headers });
+    if (!res.ok) return null;
+    return res.json();
+  };
+  const headCommit = await ghJson(`/commits/${headSha}`);
+  const parents = Array.isArray(headCommit?.parents) ? headCommit.parents.map(p => String(p?.sha || '').trim()) : [];
+  if (parents.length !== 2 || parents[0] !== previousHeadSha || parents[1] !== baseSha) {
+    return { headCommit, headCompare: null, baseCompare: null };
+  }
+  const mergeBaseCmp = await ghJson(`/compare/${baseSha}...${previousHeadSha}`);
+  const oldBaseSha = String(mergeBaseCmp?.merge_base_commit?.sha || '').trim();
+  if (!COMPARE_SHA_RE.test(oldBaseSha)) {
+    return { headCommit, headCompare: null, baseCompare: null };
+  }
+  const [baseCompare, headCompare] = await Promise.all([
+    ghJson(`/compare/${oldBaseSha}...${baseSha}`),
+    ghJson(`/compare/${previousHeadSha}...${headSha}`),
+  ]);
+  return { headCommit, headCompare, baseCompare };
 }
 
 export function isReviewInProgressForHead(

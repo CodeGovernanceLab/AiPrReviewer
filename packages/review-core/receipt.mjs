@@ -155,3 +155,20 @@ export function buildDeterministicNonCodeResult({
     model: hasAssets ? 'deterministic-asset-check' : 'deterministic-non-code-check',
   };
 }
+
+export function buildCarryForwardResult({
+  provider = 'opencode',
+  fromHeadSha = '',
+  baseFilesCount = 0,
+} = {}) {
+  const shortSha = String(fromHeadSha || '').slice(0, 10);
+  return {
+    verdict: {
+      summary: `Carried forward clean AI review from \`${shortSha}\`: clean merge with base changed only ${baseFilesCount} unrelated file(s) and introduced zero PR diff changes.`,
+      unresolved_findings: false,
+      findings: [],
+    },
+    provider,
+    model: 'carry-forward',
+  };
+}
