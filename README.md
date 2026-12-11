@@ -54,7 +54,7 @@ failure marks that provider down in `REVIEW_HEALTH_KV` and moves to the next one
 provider already marked down is skipped until its cooldown ends. A transient failure
 (timeout, 5xx, network: `provider_unavailable`) cools down for 10 minutes. Quota and auth
 failures cool down longer: OpenCode until 00:05 UTC the next day (at least one hour),
-DeepSeek six hours, Gemini six hours. The 15-minute cron checks the DeepSeek balance and
+DeepSeek six hours, Gemini six hours for quota (30 minutes for auth). The 15-minute cron checks the DeepSeek balance and
 marks DeepSeek up again whenever the balance is available.
 
 Each reviewer keeps its own health map under `review_health:v1:<REVIEWER_LOGIN>`, so
