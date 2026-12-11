@@ -47,6 +47,9 @@ setup and is not a normal deployment path.
   Wrangler file, except identifiers that policy requires Cloudflare to manage.
 - Secret values and real account or installation identifiers are
   Cloudflare-managed and must never be committed.
+- The deploy workflow reads `CLOUDFLARE_ACCOUNT_ID`, `EXPECTED_CLOUDFLARE_ACCOUNT_ID_*`
+  and `REVIEW_HEALTH_KV_ID*` from GitHub Actions secrets so this public repository's
+  logs mask them. Keep them as secrets, not variables, in each target environment.
 - The guarded deploy preserves dashboard-managed runtime variables while
   applying repository-managed variables and bindings.
 - The deploy guard is authoritative for account targeting, required variables,
