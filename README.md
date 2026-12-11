@@ -51,10 +51,15 @@ Workers have been retired.
 The chain tries providers in `REVIEW_PROVIDER_ORDER` order (default opencode, deepseek,
 gemini) and skips any provider without credentials. A quota, auth, rate-limit or 5xx
 failure marks that provider down in `REVIEW_HEALTH_KV` and moves to the next one. A
-provider already marked down is skipped until its cooldown ends: OpenCode until 00:05 UTC
-the next day (at least one hour), DeepSeek six hours, Gemini 30 minutes (six hours for
-quota or billing errors). The 15-minute cron checks the DeepSeek balance and
+provider already marked down is skipped until its cooldown ends. A transient failure
+(timeout, 5xx, network: `provider_unavailable`) cools down for 10 minutes. Quota and auth
+failures cool down longer: OpenCode until 00:05 UTC the next day (at least one hour),
+DeepSeek six hours, Gemini six hours. The 15-minute cron checks the DeepSeek balance and
 marks DeepSeek up again whenever the balance is available.
+
+Each reviewer keeps its own health map under `review_health:v1:<REVIEWER_LOGIN>`, so
+Workers that share one KV namespace but hold different provider keys do not mark a
+provider down for each other.
 
 If no provider can review, the reviewer posts one `fallback_unavailable` comment per
 head. The first line names the Worker's configured provider. The list below it names
