@@ -46,6 +46,29 @@ that fails over across OpenCode, DeepSeek, and Gemini in-process using
 `REVIEW_HEALTH_KV` cooldown tracking. The legacy standalone `*-opencode-pr-reviewer`
 Workers have been retired.
 
+### When every provider fails
+
+The chain tries providers in `REVIEW_PROVIDER_ORDER` order (default opencode, deepseek,
+gemini) and skips any provider without credentials. A quota, auth, rate-limit or 5xx
+failure marks that provider down in `REVIEW_HEALTH_KV` and moves to the next one. A
+provider already marked down is skipped until its cooldown ends: OpenCode until 00:05 UTC
+the next day (at least one hour), DeepSeek six hours, Gemini 30 minutes (six hours for
+quota or billing errors). The 15-minute cron checks the DeepSeek balance and
+marks DeepSeek up again whenever the balance is available.
+
+If no provider can review, the reviewer posts one `fallback_unavailable` comment per
+head. The first line names the Worker's configured provider. The list below it names
+every provider tried and why it was not used, for example:
+
+```text
+- opencode: quota_exhausted (HTTP 429)
+- deepseek: skipped, marked down until 2026-12-11T15:03Z after provider_unavailable
+```
+
+Fix the providers on that list. A provider marked down needs no action once its cause is
+gone; it is retried after its cooldown. Push a new commit or mention `@<reviewer> review`
+to review the head again. Worker logs in Cloudflare show the provider's own error text.
+
 An explicit `@<reviewer> review` mention forces that App's provider to review the exact
 head even when another provider has already completed. It never duplicates its own
 existing receipt.

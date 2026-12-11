@@ -232,3 +232,28 @@ test('passive subscription auto-wake starts dormant (0s wait), wakes on bot revi
   await markSubscriptionDormant(store, 'claude', 'quota_exhausted', 2000);
   assert.deepEqual(activeSubscriptionProviders(await store.read()), []);
 });
+
+test('the resilient chain records why each provider was not used', async () => {
+  const kv = makeFakeKv();
+  const clock = Date.UTC(2026, 11, 11, 9, 0, 0);
+  const env = {
+    AI_REVIEW_PROVIDER: 'opencode',
+    OPENCODE_API_KEY: 'oc-key',
+    OPENCODE_MODEL: 'glm-5.3',
+    DEEPSEEK_API_KEY: 'ds-key',
+    REVIEW_HEALTH_KV: kv,
+    REVIEW_PROVIDER_ORDER: 'opencode,deepseek',
+  };
+  const store = createHealthStore(env);
+  await store.write({ deepseek: { state: 'down', reason: 'provider_unavailable', untilMs: clock + 60_000 } });
+  const fetchImpl = async () => new Response('quota exceeded', { status: 429 });
+  const reviewer = createResilientReviewer({ env, fetchImpl, now: () => clock });
+  await assert.rejects(reviewer.review({ messages: { system: 'Review', user: 'diff' } }), err => {
+    assert.deepEqual(err.attempts, [
+      { provider: 'opencode', status: 'failed', reason: 'quota_exhausted', httpStatus: 429 },
+      { provider: 'deepseek', status: 'skipped_down', reason: 'provider_unavailable', untilMs: clock + 60_000 },
+    ]);
+    return true;
+  });
+});
+

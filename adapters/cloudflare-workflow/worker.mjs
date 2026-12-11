@@ -121,7 +121,7 @@ async function postPrimaryUnavailableOnce({ env, owner, repo, prNumber, installa
   }
 }
 
-async function postFallbackUnavailableOnce({ env, owner, repo, prNumber, installationId, headSha, provider, reason }) {
+async function postFallbackUnavailableOnce({ env, owner, repo, prNumber, installationId, headSha, provider, reason, attempts }) {
   try {
     const jwt = await createAppJwt(env.GITHUB_APP_ID, env.GITHUB_APP_PRIVATE_KEY);
     const token = await getInstallationToken(jwt, installationId);
@@ -134,7 +134,7 @@ async function postFallbackUnavailableOnce({ env, owner, repo, prNumber, install
     if (hasFallbackUnavailableForHead(ctx.comments, headSha, { reviewerProviders: selfProviders })) {
       return false;
     }
-    const body = formatFallbackUnavailableComment({ headSha, provider, reason });
+    const body = formatFallbackUnavailableComment({ headSha, provider, reason, attempts });
     await postPrComment(owner, repo, prNumber, body, token);
     return true;
   } catch {
@@ -827,6 +827,7 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
                 headSha,
                 provider,
                 reason,
+                attempts: error?.attempts,
               });
             }
             throw new NonRetryableError(error.message);

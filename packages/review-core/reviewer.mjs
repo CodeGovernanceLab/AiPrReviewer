@@ -174,6 +174,7 @@ export function createResilientReviewer({
             provider: candidate,
             status: 'skipped_down',
             reason: healthMap?.[candidate]?.reason || 'down',
+            ...(Number(healthMap?.[candidate]?.untilMs) > 0 ? { untilMs: Number(healthMap[candidate].untilMs) } : {}),
           });
           continue;
         }
@@ -191,7 +192,13 @@ export function createResilientReviewer({
           };
         } catch (error) {
           const reason = classifyProviderFailureReason(error);
-          attempts.push({ provider: candidate, status: 'failed', reason });
+          const httpStatus = Number(error?.status);
+          attempts.push({
+            provider: candidate,
+            status: 'failed',
+            reason,
+            ...(Number.isInteger(httpStatus) && httpStatus > 0 ? { httpStatus } : {}),
+          });
           if (isFailoverError(error)) {
             await markApiProviderDown(store, candidate, reason, { nowMs });
             continue;
