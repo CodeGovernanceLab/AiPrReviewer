@@ -23,3 +23,7 @@ crons = ["*/15 * * * *"]
 name = "qsl-pr-review-workflow"
 binding = "PR_REVIEW_WORKFLOW"
 class_name = "PrReviewWorkflow"
+
+# Workers Logs: keep provider errors visible for diagnosing blocked reviews.
+[observability]
+enabled = true
