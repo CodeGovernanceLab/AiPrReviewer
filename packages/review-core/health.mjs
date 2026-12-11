@@ -2,6 +2,17 @@
 // Keeps routing decisions O(1) (1ms KV read) with zero cross-worker polling.
 
 export const HEALTH_KV_KEY = 'review_health:v1';
+// Transient failures (timeouts, 5xx, network) clear quickly; quota and auth problems do not.
+export const DEFAULT_TRANSIENT_COOLDOWN_MS = 10 * 60 * 1000;
+const TRANSIENT_REASONS = new Set(['provider_unavailable']);
+
+// Each reviewer keeps its own health map. Workers in one Cloudflare account may share a
+// KV namespace but use different provider keys, so one Worker's failed key must not mark
+// the provider down for the others.
+export function healthKvKey(env = {}) {
+  const login = String(env?.REVIEWER_LOGIN || '').trim().toLowerCase();
+  return login ? `${HEALTH_KV_KEY}:${login}` : HEALTH_KV_KEY;
+}
 export const SUBSCRIPTION_PROVIDERS = Object.freeze(['codex', 'claude']);
 export const API_CHAIN_PROVIDERS = Object.freeze(['opencode', 'deepseek', 'gemini']);
 
@@ -21,7 +32,7 @@ export function createHealthStore(env = {}) {
       persistent: true,
       async read() {
         try {
-          const raw = await kv.get(HEALTH_KV_KEY, 'json');
+          const raw = await kv.get(healthKvKey(env), 'json');
           return raw && typeof raw === 'object' ? raw : {};
         } catch {
           return {};
@@ -29,7 +40,7 @@ export function createHealthStore(env = {}) {
       },
       async write(next) {
         try {
-          await kv.put(HEALTH_KV_KEY, JSON.stringify(next));
+          await kv.put(healthKvKey(env), JSON.stringify(next));
           return true;
         } catch {
           return false;
@@ -67,6 +78,9 @@ export function nextUtcMidnightMs(nowMs = Date.now()) {
 export function computeApiCooldownUntilMs(provider, reason = 'quota_exhausted', nowMs = Date.now()) {
   const key = String(provider || '').trim().toLowerCase();
   const normalizedReason = String(reason || '').trim().toLowerCase();
+  if (TRANSIENT_REASONS.has(normalizedReason)) {
+    return nowMs + DEFAULT_TRANSIENT_COOLDOWN_MS;
+  }
   if (key === 'opencode') {
     return nextUtcMidnightMs(nowMs);
   }

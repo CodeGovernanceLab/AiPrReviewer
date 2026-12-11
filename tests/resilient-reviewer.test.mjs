@@ -12,6 +12,8 @@ import {
   hasSubscriptionStartSignal,
   probeDeepSeekBalance,
   buildDeterministicNonCodeResult,
+  healthKvKey,
+  computeApiCooldownUntilMs,
 } from '../packages/review-core/index.mjs';
 import { planPullRequestWebhook } from '../packages/review-core/policy.mjs';
 
@@ -232,3 +234,49 @@ test('passive subscription auto-wake starts dormant (0s wait), wakes on bot revi
   await markSubscriptionDormant(store, 'claude', 'quota_exhausted', 2000);
   assert.deepEqual(activeSubscriptionProviders(await store.read()), []);
 });
+
+test('the resilient chain records why each provider was not used', async () => {
+  const kv = makeFakeKv();
+  const clock = Date.UTC(2026, 11, 11, 9, 0, 0);
+  const env = {
+    AI_REVIEW_PROVIDER: 'opencode',
+    OPENCODE_API_KEY: 'oc-key',
+    OPENCODE_MODEL: 'glm-5.3',
+    DEEPSEEK_API_KEY: 'ds-key',
+    REVIEW_HEALTH_KV: kv,
+    REVIEW_PROVIDER_ORDER: 'opencode,deepseek',
+  };
+  const store = createHealthStore(env);
+  await store.write({ deepseek: { state: 'down', reason: 'provider_unavailable', untilMs: clock + 60_000 } });
+  const fetchImpl = async () => new Response('quota exceeded', { status: 429 });
+  const reviewer = createResilientReviewer({ env, fetchImpl, now: () => clock });
+  await assert.rejects(reviewer.review({ messages: { system: 'Review', user: 'diff' } }), err => {
+    assert.deepEqual(err.attempts, [
+      { provider: 'opencode', status: 'failed', reason: 'quota_exhausted', httpStatus: 429 },
+      { provider: 'deepseek', status: 'skipped_down', reason: 'provider_unavailable', untilMs: clock + 60_000 },
+    ]);
+    return true;
+  });
+});
+
+test('reviewers sharing one KV namespace keep separate health maps', async () => {
+  const kv = makeFakeKv();
+  const cgl = createHealthStore({ REVIEW_HEALTH_KV: kv, REVIEWER_LOGIN: 'cgl-ai-reviewer[bot]' });
+  const qsl = createHealthStore({ REVIEW_HEALTH_KV: kv, REVIEWER_LOGIN: 'qsl-ai-reviewer[bot]' });
+  await qsl.write({ deepseek: { state: 'down', reason: 'quota_exhausted', untilMs: 1 } });
+  assert.deepEqual(await cgl.read(), {});
+  assert.equal((await qsl.read()).deepseek.state, 'down');
+  assert.equal(healthKvKey({ REVIEWER_LOGIN: 'CGL-AI-Reviewer[bot]' }), 'review_health:v1:cgl-ai-reviewer[bot]');
+  assert.equal(healthKvKey({}), 'review_health:v1');
+});
+
+test('a transient provider failure cools down for minutes, quota and auth for hours', () => {
+  const now = Date.UTC(2026, 11, 11, 8, 45, 0);
+  for (const provider of ['opencode', 'deepseek', 'gemini']) {
+    assert.equal(computeApiCooldownUntilMs(provider, 'provider_unavailable', now), now + 10 * 60_000);
+  }
+  assert.equal(computeApiCooldownUntilMs('opencode', 'quota_exhausted', now), Date.UTC(2026, 11, 12, 0, 5, 0));
+  assert.equal(computeApiCooldownUntilMs('deepseek', 'quota_exhausted', now), now + 6 * 3600_000);
+  assert.equal(computeApiCooldownUntilMs('deepseek', 'auth_failed', now), now + 6 * 3600_000);
+});
+

@@ -115,23 +115,52 @@ export function formatPrimaryUnavailableComment({
   ].join('\n');
 }
 
+// Name every provider the chain tried and why it was not used, so a blocked review
+// says which provider needs attention instead of only the worker's primary.
+export function describeProviderAttempt(attempt = {}) {
+  const provider = String(attempt.provider || 'unknown').trim().toLowerCase() || 'unknown';
+  const reason = String(attempt.reason || attempt.status || 'unknown').trim().toLowerCase() || 'unknown';
+  if (attempt.status === 'skipped_down') {
+    const until = Number(attempt.untilMs) > 0 ? ` until ${new Date(Number(attempt.untilMs)).toISOString().slice(0, 16)}Z` : '';
+    return `${provider}: skipped, marked down${until} after ${reason}`;
+  }
+  const http = Number.isInteger(attempt.httpStatus) ? ` (HTTP ${attempt.httpStatus})` : '';
+  return `${provider}: ${reason}${http}`;
+}
+
 export function formatFallbackUnavailableComment({
   headSha,
   provider = 'deepseek',
   reason = 'quota_exhausted',
+  attempts = [],
 }) {
   const normalizedProvider = String(provider || 'deepseek').trim().toLowerCase() || 'deepseek';
   const normalizedReason = String(reason || 'provider_unavailable').trim().toLowerCase() || 'provider_unavailable';
+  const tried = Array.isArray(attempts) ? attempts.filter(a => a && a.provider && a.status !== 'ok') : [];
   const payload = {
     status: 'fallback_unavailable',
     provider: normalizedProvider,
     commit_sha: String(headSha || '').trim(),
     reason: normalizedReason,
+    ...(tried.length ? {
+      attempts: tried.map(a => ({
+        provider: String(a.provider).toLowerCase(),
+        status: a.status,
+        reason: a.reason || null,
+        ...(Number.isInteger(a.httpStatus) ? { http_status: a.httpStatus } : {}),
+        ...(Number(a.untilMs) > 0 ? { until: new Date(Number(a.untilMs)).toISOString() } : {}),
+      })),
+    } : {}),
   };
-  return [
-    `<!-- ai-review-status:v1 ${JSON.stringify(payload)} -->`,
-    `\`fallback=${normalizedProvider}(${normalizedReason})\` — AI review blocked; restore provider quota or configure Gemini backup credentials.`,
-  ].join('\n');
+  const lines = [`<!-- ai-review-status:v1 ${JSON.stringify(payload)} -->`];
+  if (tried.length) {
+    lines.push(`\`fallback=${normalizedProvider}(${normalizedReason})\` — AI review blocked: no configured provider could review this commit.`);
+    for (const attempt of tried) lines.push(`- ${describeProviderAttempt(attempt)}`);
+    lines.push('A provider marked down is retried after its cooldown; DeepSeek is re-enabled by the 15-minute balance check once its balance is available. Push a new commit to review again.');
+  } else {
+    lines.push(`\`fallback=${normalizedProvider}(${normalizedReason})\` — AI review blocked; restore provider quota or configure Gemini backup credentials.`);
+  }
+  return lines.join('\n');
 }
 
 export function buildDeterministicNonCodeResult({

@@ -3781,3 +3781,24 @@ test('evaluateBaseMergeCarryForward carries forward clean review on unrelated ba
     true
   );
 });
+
+test('a blocked review names every provider the chain tried', () => {
+  const head = 'e'.repeat(40);
+  const body = formatFallbackUnavailableComment({
+    headSha: head,
+    provider: 'opencode',
+    reason: 'quota_exhausted',
+    attempts: [
+      { provider: 'opencode', status: 'failed', reason: 'quota_exhausted', httpStatus: 429 },
+      { provider: 'deepseek', status: 'skipped_down', reason: 'provider_unavailable', untilMs: Date.UTC(2026, 11, 11, 15, 3) },
+    ],
+  });
+  assert.match(body, /fallback=opencode\(quota_exhausted\)/);
+  assert.match(body, /^- opencode: quota_exhausted \(HTTP 429\)$/m);
+  assert.match(body, /^- deepseek: skipped, marked down until 2026-12-11T15:03Z after provider_unavailable$/m);
+  assert.doesNotMatch(body, /configure Gemini backup credentials/);
+  // The status parser and the once-per-head guard still read the comment.
+  assert.deepEqual(parseFallbackUnavailableStatus(body), {
+    status: 'fallback_unavailable', provider: 'opencode', commitSha: head, reason: 'quota_exhausted',
+  });
+});
