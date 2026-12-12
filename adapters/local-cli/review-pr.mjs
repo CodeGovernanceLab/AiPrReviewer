@@ -18,7 +18,6 @@ import {
   fetchCompareDiff,
   selectIncrementalReview,
   selectFilesForIncrementalReview,
-  isLowRiskAutomatedPr,
   prFileStatusListFromFiles,
   findLatestReceiptForHead,
   applyDismissToReceipt,
@@ -32,6 +31,7 @@ import {
 import {
   buildReviewMessages,
   reviewPathsFromFiles,
+  reviewScope,
   requiredProviderCountForReview,
   executeReviewWithFallback,
 } from '../../packages/review-core/provider.mjs';
@@ -281,12 +281,8 @@ async function main() {
 
   let incremental = null;
   const previousReview = findPreviousReview(ctx.comments, { headSha, trustedLogins });
-  const lowRiskAutomated = isLowRiskAutomatedPr({
-    pr: ctx.pr,
-    files: ctx.files,
-    requiredProviders,
-  });
-  if (previousReview && lowRiskAutomated && !args.force) {
+  const scope = reviewScope(ctx, requiredProviders);
+  if (previousReview && scope.canReuse && !args.force) {
     try {
       const compare = await fetchCompareDiff({
         owner,
@@ -342,7 +338,7 @@ async function main() {
     builderLogins,
     sinceTimestamp,
   });
-  const refPaths = (lowRiskAutomated || !diffText) ? [] : extractReferencedPaths(filesToReview, 3);
+  const refPaths = (scope.lightweight || !diffText) ? [] : extractReferencedPaths(filesToReview, 3);
   const relatedFiles = [];
   for (const relPath of refPaths) {
     const content = await fetchRepoFile(
@@ -384,7 +380,7 @@ async function main() {
       incrementalDiffText: incremental?.incrementalDiffText || '',
       dismissRequests,
       authorReplies,
-      lightweight: lowRiskAutomated,
+      lightweight: scope.lightweight,
     });
 
     result = await executeReviewWithFallback({

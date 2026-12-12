@@ -183,7 +183,7 @@ export function formatFallbackUnavailableComment({
   if (tried.length) {
     lines.push(`\`fallback=${normalizedProvider}(${normalizedReason})\` — AI review blocked: no configured provider could review this commit.`);
     for (const attempt of tried) lines.push(`- ${describeProviderAttempt(attempt)}`);
-    lines.push('A provider marked down is retried after its cooldown; DeepSeek is re-enabled by the 15-minute balance check once its balance is available. Push a new commit to review again.');
+    lines.push('The 15-minute balance check can restore DeepSeek. Eligible quota failures can resume on the same commit after service recovery. Required checks remain in effect.');
   } else {
     lines.push(`\`fallback=${normalizedProvider}(${normalizedReason})\` — AI review blocked; check the configured review services.`);
   }
