@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createAppJwt } from '../../packages/review-core/crypto.mjs';
 import { getInstallationToken, fetchPrContext, fetchRepoFile, postPrComment } from '../../packages/review-core/github.mjs';
 import {
-  collectTrustedReviewProviders,
+  collectBatchReviewers,
   reviewerProvidersFromEnv,
   extractReferencedPaths,
   buildReviewDiff,
@@ -18,7 +18,6 @@ import {
   fetchCompareDiff,
   selectIncrementalReview,
   selectFilesForIncrementalReview,
-  isLowRiskAutomatedPr,
   prFileStatusListFromFiles,
   findLatestReceiptForHead,
   applyDismissToReceipt,
@@ -32,12 +31,14 @@ import {
 import {
   buildReviewMessages,
   reviewPathsFromFiles,
+  reviewScope,
   requiredProviderCountForReview,
   executeReviewWithFallback,
 } from '../../packages/review-core/provider.mjs';
 import { formatReceiptComment } from '../../packages/review-core/receipt.mjs';
 import {
   enabledSubscriptionProviders,
+  INDEPENDENT_REVIEW_COUNT,
   fallbackGraceMinutesFromEnv,
   flagsFromEnv,
   normalizeApiReviewerRole,
@@ -92,6 +93,9 @@ function waitForMinutes(minutes) {
 export async function decideLocalReview({
   provider,
   role,
+  reviewerLogin,
+  existingReviewers,
+  attemptedReviewers,
   existingProviders,
   requiredProviders,
   forceProvider = false,
@@ -103,6 +107,9 @@ export async function decideLocalReview({
   const decide = (providers, waitedForFallback) => planApiReviewer({
     provider,
     role,
+    reviewerLogin,
+    existingReviewers,
+    attemptedReviewers,
     existingProviders: providers,
     requiredProviders,
     forceProvider,
@@ -129,6 +136,10 @@ export async function decideLocalReview({
           headSha: refreshedHeadSha,
           superseded: true,
         };
+      }
+      if (Array.isArray(refreshed.existingReviewers)) {
+        existingReviewers = refreshed.existingReviewers;
+        attemptedReviewers = refreshed.attemptedReviewers;
       }
       providers = Array.isArray(refreshed.providers) ? refreshed.providers : providers;
     } else if (Array.isArray(refreshed)) {
@@ -198,6 +209,7 @@ async function main() {
       return;
     }
     const body = formatReceiptComment({
+      publicRepo: ctx.pr.base?.repo?.private !== true,
       headSha,
       provider: latestReceipt.provider,
       model: latestReceipt.model,
@@ -221,19 +233,18 @@ async function main() {
     reviewerProviders,
     enabledSubscriptionProviders: enabledSubscriptions,
   });
-  const collectProviders = comments => collectTrustedReviewProviders(comments, headSha, {
+  const collectReviewers = comments => collectBatchReviewers(comments, headSha, {
     reviewerProviders,
     enabledSubscriptionProviders: enabledSubscriptions,
   });
-  const requiredProviders = requiredProviderCountForReview({
-    allFiles: reviewPathsFromFiles(ctx.files),
-  });
+  const requiredProviders = INDEPENDENT_REVIEW_COUNT;
   // A fallback invocation waits the grace window, then re-checks for a primary
   // receipt. --force skips the wait but still never duplicates an own receipt.
   const { decision, superseded, headSha: refreshedHeadSha } = await decideLocalReview({
     provider,
     role,
-    existingProviders: collectProviders(ctx.comments),
+    reviewerLogin: process.env.REVIEWER_LOGIN,
+    ...collectReviewers(ctx.comments),
     requiredProviders,
     forceProvider: args.force,
     graceMinutes: fallbackGraceMinutesFromEnv(process.env),
@@ -252,7 +263,7 @@ async function main() {
       });
       token = refreshed.token;
       return {
-        providers: collectProviders(refreshed.ctx.comments),
+        ...collectReviewers(refreshed.ctx.comments),
         headSha: refreshed.headSha,
       };
     },
@@ -270,7 +281,8 @@ async function main() {
 
   let incremental = null;
   const previousReview = findPreviousReview(ctx.comments, { headSha, trustedLogins });
-  if (previousReview) {
+  const scope = reviewScope(ctx, requiredProviders);
+  if (previousReview && scope.canReuse && !args.force) {
     try {
       const compare = await fetchCompareDiff({
         owner,
@@ -286,11 +298,6 @@ async function main() {
     }
   }
 
-  const lowRiskAutomated = isLowRiskAutomatedPr({
-    pr: ctx.pr,
-    files: ctx.files,
-    requiredProviders,
-  });
   const { files: rawFilesToReview } = selectFilesForIncrementalReview(ctx.files, incremental);
   const filesToReview = [];
   for (const file of rawFilesToReview) {
@@ -331,7 +338,7 @@ async function main() {
     builderLogins,
     sinceTimestamp,
   });
-  const refPaths = (lowRiskAutomated || !diffText) ? [] : extractReferencedPaths(filesToReview, 3);
+  const refPaths = (scope.lightweight || !diffText) ? [] : extractReferencedPaths(filesToReview, 3);
   const relatedFiles = [];
   for (const relPath of refPaths) {
     const content = await fetchRepoFile(
@@ -373,7 +380,7 @@ async function main() {
       incrementalDiffText: incremental?.incrementalDiffText || '',
       dismissRequests,
       authorReplies,
-      lightweight: lowRiskAutomated,
+      lightweight: scope.lightweight,
     });
 
     result = await executeReviewWithFallback({
@@ -382,6 +389,7 @@ async function main() {
       repo: args.repo.toLowerCase(),
       prNumber: args.pr,
       headSha,
+      crossReview: requiredProviderCountForReview({ allFiles: reviewPathsFromFiles(ctx.files) }) > 1,
     });
     if (assetFindings.length) {
       result = {
@@ -396,11 +404,17 @@ async function main() {
   }
 
   const body = formatReceiptComment({
+    publicRepo: ctx.pr.base?.repo?.private !== true,
     headSha,
     provider: result.provider,
     model: result.model,
     verdict: result.verdict,
     truncated,
+    ...(diffText && !incremental && {
+      batchResults: [result],
+      batchCount: 1,
+      fallbackRole: role === 'fallback',
+    }),
     skippedAssets,
   });
   if (args.dryRun) {

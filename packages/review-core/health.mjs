@@ -102,8 +102,8 @@ export function isApiProviderAvailable(healthMap = {}, provider = '', nowMs = Da
   return untilMs > 0 && untilMs <= nowMs;
 }
 
-export function activeSubscriptionProviders(healthMap = {}) {
-  return SUBSCRIPTION_PROVIDERS.filter(p => healthMap?.[p]?.state === 'active');
+export function activeSubscriptionProviders(healthMap = {}, enabled = SUBSCRIPTION_PROVIDERS) {
+  return SUBSCRIPTION_PROVIDERS.filter(p => enabled.includes(p) && healthMap?.[p]?.state === 'active');
 }
 
 export async function markSubscriptionActive(store, provider, nowMs = Date.now()) {

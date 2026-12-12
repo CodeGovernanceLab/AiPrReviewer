@@ -878,6 +878,7 @@ test('Gemini retries 429 and 503 with the configured fallback model only', async
     assert.match(calls[0], /gemini-3\.8-flash:generateContent/);
     assert.match(calls[1], /gemini-3\.5-flash-lite:generateContent/);
     assert.equal(result.model, 'gemini-3.5-flash-lite');
+    assert.equal(result.fallback, true);
     assert.equal(result.verdict.summary, 'Fallback OK');
   }
 
@@ -2491,6 +2492,7 @@ test('executeReviewWithFallback runs dual-model OpenCode cross-review on high-ri
   }, mockFetch);
 
   assert.deepEqual(modelsSeen.sort(), ['glm-5.3', 'kimi-k2.5']);
+  assert.equal(result.fallback, false);
   assert.equal(result.model, 'glm-5.3+kimi-k2.5');
   assert.equal(result.verdict.unresolved_findings, true);
   assert.equal(result.verdict.findings.length, 1);
@@ -3549,6 +3551,7 @@ test('DeepSeek quota exhaustion automatically falls back to configured Gemini AI
   );
   assert.equal(studioCalls.length, 2);
   assert.equal(studioRes.provider, 'deepseek');
+  assert.equal(studioRes.fallback, true);
   assert.equal(studioRes.model, 'gemini:gemini-3.8-flash');
   assert.equal(studioRes.verdict.unresolved_findings, false);
 

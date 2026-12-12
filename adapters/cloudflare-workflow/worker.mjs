@@ -2,12 +2,14 @@
 // Uses Workflow steps so network I/O (provider API) consumes 0ms CPU and is not
 // limited by Workers Free 30s waitUntil wall-clock timeout.
 
+import { quotaPause, resumeReview, matchesTarget } from './recovery.mjs';
 import { WorkflowEntrypoint } from 'cloudflare:workers';
 import { NonRetryableError } from 'cloudflare:workflows';
 import { verifyWebhookSignature, createAppJwt } from '../../packages/review-core/crypto.mjs';
 import { getInstallationToken, fetchPrHead, fetchPrCheckRuns, fetchPrContext, fetchRepoFile, postPrComment, postPrCommentIfHeadCurrent } from '../../packages/review-core/github.mjs';
 import {
   collectTrustedReviewProviders,
+  collectBatchReviewers,
   reviewerProvidersFromEnv,
   extractReferencedPaths,
   buildReviewBatches,
@@ -18,8 +20,6 @@ import {
   fetchCompareDiff,
   selectIncrementalReview,
   selectFilesForIncrementalReview,
-  isLowRiskAutomatedPr,
-  shouldSkipLowRiskBotPr,
   evaluateBaseMergeCarryForward,
   fetchBaseMergeEvidence,
   prFileStatusListFromFiles,
@@ -44,6 +44,7 @@ import {
 import {
   buildReviewMessages,
   reviewPathsFromFiles,
+  reviewScope,
   requiredProviderCountForReview,
   executeReviewWithFallback,
   hasOpenCodeCredentials,
@@ -68,6 +69,7 @@ import {
 import { createResilientReviewer } from '../../packages/review-core/reviewer.mjs';
 import {
   enabledSubscriptionProviders,
+  INDEPENDENT_REVIEW_COUNT,
   fallbackGraceMinutesFromEnv,
   flagEnabled,
   flagsFromEnv,
@@ -113,7 +115,7 @@ async function postPrimaryUnavailableOnce({ env, owner, repo, prNumber, installa
     if (hasPrimaryUnavailableForHead(ctx.comments, headSha, { reviewerProviders: selfProviders })) {
       return false;
     }
-    const body = formatPrimaryUnavailableComment({ headSha, provider, reason });
+    const body = formatPrimaryUnavailableComment({ publicRepo: ctx.pr.base?.repo?.private !== true, headSha, provider, reason });
     await postPrComment(owner, repo, prNumber, body, token);
     return true;
   } catch {
@@ -134,7 +136,7 @@ async function postFallbackUnavailableOnce({ env, owner, repo, prNumber, install
     if (hasFallbackUnavailableForHead(ctx.comments, headSha, { reviewerProviders: selfProviders })) {
       return false;
     }
-    const body = formatFallbackUnavailableComment({ headSha, provider, reason, attempts });
+    const body = formatFallbackUnavailableComment({ publicRepo: ctx.pr.base?.repo?.private !== true, headSha, provider, reason, attempts });
     await postPrComment(owner, repo, prNumber, body, token);
     return true;
   } catch {
@@ -144,6 +146,7 @@ async function postFallbackUnavailableOnce({ env, owner, repo, prNumber, install
 
 async function checkReviewQuorum({
   env,
+  recovery,
   owner,
   repo,
   prNumber,
@@ -161,16 +164,14 @@ async function checkReviewQuorum({
   const token = await getInstallationToken(jwt, installationId);
   const ctx = await fetchPrContext(owner, repo, prNumber, token);
   if (shouldSkipPrState(ctx.pr, { allowDraft })) return { skip: true, reason: 'closed_or_draft' };
+  if (recovery && !matchesTarget(ctx.pr, recovery)) return { skip: true, reason: 'target_changed' };
   if (ctx.pr.head.sha !== headSha) return { skip: true, reason: 'stale_head' };
 
   const reviewerProviders = reviewerProvidersFromEnv(env);
-  const existingProviders = collectTrustedReviewProviders(ctx.comments, headSha, {
-    reviewerProviders,
-    enabledSubscriptionProviders: enabledSubscriptions,
-  });
-  const requiredProviders = requiredProviderCountForReview({
-    allFiles: reviewPathsFromFiles(ctx.files),
-  });
+  const trust = { reviewerProviders, enabledSubscriptionProviders: enabledSubscriptions };
+  const existingProviders = collectTrustedReviewProviders(ctx.comments, headSha, trust);
+  const dispatch = collectBatchReviewers(ctx.comments, headSha, trust);
+  const requiredProviders = INDEPENDENT_REVIEW_COUNT;
   const previousReview = findPreviousReview(ctx.comments, {
     headSha,
     trustedLogins: trustedReviewerLogins({
@@ -184,7 +185,8 @@ async function checkReviewQuorum({
   const decision = planApiReviewer({
     provider,
     role: providerRole,
-    existingProviders,
+    reviewerLogin: env.REVIEWER_LOGIN,
+    ...dispatch,
     requiredProviders,
     forceProvider,
     graceMinutes,
@@ -200,23 +202,14 @@ async function checkReviewQuorum({
     };
   }
 
-  const lowRiskAutomated = isLowRiskAutomatedPr({
-    pr: ctx.pr,
-    files: ctx.files,
-    requiredProviders,
-  });
-  const skipLowRiskBot = shouldSkipLowRiskBotPr({
-    pr: ctx.pr,
-    files: ctx.files,
-    requiredProviders,
-  });
-  if (skipLowRiskBot && !forceProvider && flagEnabled(env.SKIP_LOW_RISK_BOT_PRS, false)) {
+  const scope = reviewScope(ctx, requiredProviders);
+  if (scope.canSkip && !forceProvider && flagEnabled(env.SKIP_LOW_RISK_BOT_PRS, false)) {
     return { skip: true, reason: 'low_risk_automated_pr' };
   }
 
   // Clean update-branch merge bringing in only unrelated base commits can carry
   // forward the previous clean receipt deterministically without re-running LLMs.
-  if (!forceProvider && previousReview && previousReview.unresolvedFindings === false && previousReview.coverage === 'complete') {
+  if (!forceProvider && scope.canReuse && previousReview && previousReview.unresolvedFindings === false && previousReview.coverage === 'complete') {
     try {
       const evidence = await fetchBaseMergeEvidence({
         owner,
@@ -245,7 +238,7 @@ async function checkReviewQuorum({
               fromHeadSha: cf.fromHeadSha,
               baseFilesCount: cf.baseFilesCount,
             },
-            pr: { number: ctx.pr.number, title: ctx.pr.title, body: ctx.pr.body || '' },
+            pr: { publicRepo: ctx.pr.base?.repo?.private !== true, number: ctx.pr.number, title: ctx.pr.title, body: ctx.pr.body || '' },
             agentsMd: '',
             relatedFiles: [],
             batches: [],
@@ -269,7 +262,7 @@ async function checkReviewQuorum({
   // Re-review converges only on an ancestor previous head; rebases/force
   // pushes and compare failures fall back to a normal full review.
   let incremental = null;
-  if (previousReview) {
+  if (previousReview && scope.canReuse && !forceProvider) {
     try {
       const compare = await fetchCompareDiff({
         owner,
@@ -333,7 +326,7 @@ async function checkReviewQuorum({
     builderLogins,
     sinceTimestamp,
   });
-  const refPaths = (lowRiskAutomated || !batches.length) ? [] : extractReferencedPaths(filesToReview, 3);
+  const refPaths = (scope.lightweight || !batches.length) ? [] : extractReferencedPaths(filesToReview, 3);
   const relatedFiles = [];
   for (const relPath of refPaths) {
     const content = await fetchRepoFile(
@@ -349,7 +342,8 @@ async function checkReviewQuorum({
   }
   return {
     skip: false,
-    pr: { number: ctx.pr.number, title: ctx.pr.title, body: ctx.pr.body || '' },
+    recoveryTarget: { draft: ctx.pr.draft, base: { ref: ctx.pr.base?.ref, repo: { id: ctx.pr.base?.repo?.id } } },
+    pr: { publicRepo: ctx.pr.base?.repo?.private !== true, number: ctx.pr.number, title: ctx.pr.title, body: ctx.pr.body || '' },
     agentsMd: ctx.agentsMd || '',
     relatedFiles,
     batches,
@@ -359,7 +353,7 @@ async function checkReviewQuorum({
     skippedAssets,
     assetFindings,
     truncated,
-    lightweight: lowRiskAutomated,
+    lightweight: scope.lightweight,
     previousReview: incremental?.previousReview || null,
     incrementalDiffText: incremental?.incrementalDiffText || '',
     dismissRequests,
@@ -416,6 +410,7 @@ async function handleOwnerDismiss({
     return { status: 'skipped', reason: updated.reason };
   }
   const body = formatReceiptComment({
+    publicRepo: ctx.pr.base?.repo?.private !== true,
     headSha,
     provider: latestReceipt.provider,
     model: latestReceipt.model,
@@ -526,6 +521,7 @@ async function handleVerifiedAuthorDismiss({
     return { status: 'rejected', reason: reconciled.reason };
   }
   const body = formatReceiptComment({
+    publicRepo: ctx.pr.base?.repo?.private !== true,
     headSha,
     provider: latestReceipt.provider,
     model: result.model || latestReceipt.model,
@@ -635,11 +631,11 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
     }
 
     // Adaptive subscription yield: 0s wait when dormant; 45s start-signal probe only when active.
-    if (unifiedMode && !forceProvider) {
+    if (unifiedMode && !forceProvider && enabledSubscriptions.length) {
       const subProbe = await step.do('check-active-subscriptions', async () => {
         const store = createHealthStore(this.env);
         const map = await store.read();
-        return { activeSubs: activeSubscriptionProviders(map), startedAtMs: Date.now() };
+        return { activeSubs: activeSubscriptionProviders(map, enabledSubscriptions), startedAtMs: Date.now() };
       });
       const activeSubs = subProbe.activeSubs;
       const sinceMs = subProbe.startedAtMs;
@@ -677,10 +673,9 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
           }
           return signal;
         });
-        if (startSignal.completed) {
-          return { status: 'skipped', reason: 'subscription_completed', headSha };
-        }
-        if (startSignal.started && !startSignal.quotaError) {
+        // A subscription signal is not proof of two independent reviews.
+        // Check actual batch receipts below, including after a grace wait.
+        if (!startSignal.completed && startSignal.started && !startSignal.quotaError) {
           const completeGraceSeconds = parsePositiveIntSeconds(
             this.env.SUBSCRIPTION_COMPLETE_GRACE_SECONDS,
             DEFAULT_SUBSCRIPTION_COMPLETE_GRACE_SECONDS
@@ -688,31 +683,11 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
           if (completeGraceSeconds > 0) {
             await step.sleep('wait-subscription-complete', `${completeGraceSeconds} seconds`);
           }
-          const finalSignal = await step.do('evaluate-subscription-complete', async () => {
-            const jwt = await createAppJwt(this.env.GITHUB_APP_ID, this.env.GITHUB_APP_PRIVATE_KEY);
-            const token = await getInstallationToken(jwt, installationId);
-            const [ctx, checkRuns] = await Promise.all([
-              fetchPrContext(owner, repo, prNumber, token),
-              fetchPrCheckRuns(owner, repo, headSha, token).catch(err => {
-                console.warn(`[ai-pr-reviewer] fetchPrCheckRuns failed (${err?.status || err?.message || 'unknown'})`);
-                return [];
-              }),
-            ]);
-            return hasSubscriptionStartSignal({
-              comments: ctx.comments,
-              checkRuns,
-              headSha,
-              providers: activeSubs,
-              sinceMs,
-            });
-          });
-          if (finalSignal.completed) {
-            return { status: 'skipped', reason: 'subscription_completed', headSha };
-          }
         }
       }
     }
     const contextFor = waitedForFallback => ({
+      recovery: event.payload.recovery,
       env: this.env,
       owner,
       repo,
@@ -758,7 +733,9 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
     const totalBatches = reviewContext.batches.length;
     for (let i = 0; i < totalBatches; i++) {
       const batch = reviewContext.batches[i];
-      const result = await step.do(`review-batch-${i + 1}`, async () => {
+      // Retrying the whole step can bill another complete model pass.
+      const retry = { retries: { limit: 1, delay: '30 seconds', backoff: 'constant' } };
+      const result = await step.do(`review-batch-${i + 1}`, retry, async () => {
         const messages = buildReviewMessages({
           pr: reviewContext.pr,
           diffText: batch.diffText,
@@ -830,11 +807,29 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
                 attempts: error?.attempts,
               });
             }
+            if (unifiedMode && quotaExhausted && this.env.REVIEW_HEALTH_KV) {
+              const pause = quotaPause(event.payload, error.attempts, reviewContext.recoveryTarget, Date.now());
+              if (pause) return {pause};
+            }
             throw new NonRetryableError(error.message);
           }
           throw error;
         }
       });
+      if (result.pause) {
+        return resumeReview({
+          step,
+          payload: event.payload,
+          pause: result.pause,
+          health: () => createResilientReviewer({ env: this.env }).getHealth(),
+          current: async () => {
+            const jwt = await createAppJwt(this.env.GITHUB_APP_ID, this.env.GITHUB_APP_PRIVATE_KEY);
+            const token = await getInstallationToken(jwt, installationId);
+            return fetchPrHead(owner, repo, prNumber, token);
+          },
+          create: input => this.env.PR_REVIEW_WORKFLOW.create(input),
+        });
+      }
       batchResults.push(result);
     }
 
@@ -867,11 +862,17 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
       const jwt = await createAppJwt(this.env.GITHUB_APP_ID, this.env.GITHUB_APP_PRIVATE_KEY);
       const token = await getInstallationToken(jwt, installationId);
       const body = formatReceiptComment({
+        publicRepo: reviewContext.pr.publicRepo,
         headSha,
         provider: merged.provider,
         model: merged.model,
         verdict: merged.verdict,
         truncated: reviewContext.truncated,
+        ...(!reviewContext.previousReview && {
+          batchResults,
+          batchCount: totalBatches,
+          fallbackRole: providerRole === 'fallback',
+        }),
         skippedAssets,
       });
       const postResult = await postPrCommentIfHeadCurrent({

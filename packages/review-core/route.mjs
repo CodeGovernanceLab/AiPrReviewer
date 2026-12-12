@@ -5,6 +5,7 @@
 const ON = new Set(['1', 'true', 'yes', 'on']);
 const OFF = new Set(['0', 'false', 'no', 'off']);
 
+export const INDEPENDENT_REVIEW_COUNT = 2;
 export const DEFAULT_FALLBACK_GRACE_MINUTES = 10;
 export const DEFAULT_SYNC_DEBOUNCE_SECONDS = 120;
 export const DEFAULT_PRIMARY_CIRCUIT_COOLDOWN_MINUTES = 360;
@@ -113,6 +114,9 @@ function normalizeProviders(existingProviders) {
 export function planApiReviewer({
   provider,
   existingProviders = [],
+  reviewerLogin,
+  existingReviewers,
+  attemptedReviewers = [],
   requiredProviders = 1,
   role = 'primary',
   forceProvider = false,
@@ -128,8 +132,14 @@ export function planApiReviewer({
     throw new Error('Invalid required provider count');
   }
 
-  const existing = normalizeProviders(existingProviders);
-  if (existing.has(current)) {
+  // The adapters have no authoritative R0/T0 verdict. Never infer one from
+  // filenames, a PR title, or a dependency bot. Model routing is independent.
+  const byLogin = existingReviewers !== undefined;
+  if (byLogin) requiredProviders = Math.max(INDEPENDENT_REVIEW_COUNT, requiredProviders);
+  const existing = normalizeProviders(byLogin ? existingReviewers : existingProviders);
+  const own = byLogin ? String(reviewerLogin || '').trim().toLowerCase() : current;
+  if (!own) throw new Error('Missing reviewer login');
+  if (existing.has(own) || (byLogin && normalizeProviders(attemptedReviewers).has(own))) {
     return { run: false, waitMinutes: 0, role: normalizedRole, reason: 'own_receipt' };
   }
   if (forceProvider) {

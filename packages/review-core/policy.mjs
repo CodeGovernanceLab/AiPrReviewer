@@ -378,7 +378,7 @@ export function findLatestReceiptForHead(
     const review = payload?.review;
     if (!review || review.commit_sha !== headSha) continue;
     if (review.status && String(review.status).toLowerCase() !== 'completed') continue;
-    const receiptProvider = String(review.provider || '').trim().toLowerCase();
+    const receiptProvider = review.provider === 'central' ? expectedProvider : String(review.provider || '').trim().toLowerCase();
     if (expectedProvider && receiptProvider !== expectedProvider) continue;
 
     const ts = Date.parse(comment.updated_at || comment.created_at || '');
@@ -1182,6 +1182,10 @@ function completedReceiptProvider(comment, headSha, reviewerProviders) {
   }
 
   const allowed = reviewerProviders.get(login);
+  // Derive routing only from the verified bot's single configured mapping.
+  if (review.provider === 'central' && comment.user.type === 'Bot' && allowed?.size === 1) {
+    return [...allowed][0];
+  }
   const claimed = String(review.provider || '').trim().toLowerCase();
   return allowed?.has(claimed) ? claimed : null;
 }
@@ -1206,6 +1210,45 @@ function enabledSubscriptionSet({
       .map(value => String(value || '').trim().toLowerCase())
       .filter(Boolean)
   );
+}
+
+// Dispatch deduplicates completed work by the actual GitHub author. A blocking
+// verdict also finishes that bot's work; only the merge gate can approve it.
+export function collectBatchReviewers(comments, headSha, options = {}) {
+  const trusted = normalizedReviewerProviders(options.reviewerProviders);
+  const enabled = enabledSubscriptionSet(options);
+  const latest = new Map();
+  const attemptedReviewers = new Set();
+  for (const comment of comments || []) {
+    if (comment?.user?.type !== 'Bot' || typeof comment.body !== 'string') continue;
+    const login = String(comment.user.login || '').trim().toLowerCase();
+    const review = extractMarkerPayload(comment.body, 'ai-review-receipt:v1')?.review;
+    if (!review || review.commit_sha !== headSha || !trusted.has(login)) continue;
+    // A paid partial or fallback attempt prevents re-dispatch even though it
+    // cannot satisfy quorum. A new head must be reviewed independently.
+    const provider = completedReceiptProvider(comment, headSha, trusted);
+    if (provider && trusted.get(login).has(provider) && review.status === 'completed') {
+      attemptedReviewers.add(login);
+    }
+    const stamp = Date.parse(comment.updated_at || comment.created_at || '') || 0;
+    const prior = latest.get(login);
+    if (prior && (prior.stamp > stamp || (prior.stamp === stamp && prior.id > comment.id))) continue;
+    const complete = trusted.get(login).has(provider)
+      && (!['codex', 'claude'].includes(provider) || enabled.has(provider))
+      && review.status === 'completed' && review.coverage === 'complete'
+      && typeof review.unresolved_findings === 'boolean'
+      && !review.dismissed_by && !review.dismissed_findings?.length && !review.skipped_assets?.length
+      && Number.isSafeInteger(review.batch_count) && review.batch_count > 0
+      && Array.isArray(review.batches) && review.batches.length === review.batch_count
+      && review.batches.every(batch => typeof batch?.model === 'string' && batch.model.trim()
+        && batch.coverage === 'complete' && batch.fallback === false
+        && typeof batch.unresolved_findings === 'boolean');
+    latest.set(login, { stamp, id: comment.id, complete });
+  }
+  return {
+    existingReviewers: [...latest.keys()].filter(login => latest.get(login).complete),
+    attemptedReviewers: [...attemptedReviewers],
+  };
 }
 
 export function collectTrustedReviewProviders(
@@ -1619,7 +1662,8 @@ export function hasPrimaryUnavailableForHead(
     const allowedProviders = trustedMap.get(login);
     if (!allowedProviders || !allowedProviders.size) continue;
     const status = parsePrimaryUnavailableStatus(comment?.body || '');
-    if (status && status.commitSha === targetSha && allowedProviders.has(status.provider)) {
+    if (status && status.commitSha === targetSha && (allowedProviders.has(status.provider)
+      || (status.provider === 'central' && comment?.user?.type === 'Bot'))) {
       return true;
     }
   }
@@ -1660,7 +1704,8 @@ export function hasFallbackUnavailableForHead(
     const allowedProviders = trustedMap.get(login);
     if (!allowedProviders || !allowedProviders.size) continue;
     const status = parseFallbackUnavailableStatus(comment?.body || '');
-    if (status && status.commitSha === targetSha && allowedProviders.has(status.provider)) {
+    if (status && status.commitSha === targetSha && (allowedProviders.has(status.provider)
+      || (status.provider === 'central' && comment?.user?.type === 'Bot'))) {
       return true;
     }
   }
@@ -1707,6 +1752,10 @@ export function planPullRequestWebhook({ eventName, payload, mentionHandle, fall
   if (eventName === 'issue_comment' && payload?.action === 'created' && payload?.issue?.pull_request) {
     const body = payload?.comment?.body || '';
     const login = payload?.comment?.user?.login || '';
+    // A review can quote a mention from the diff, even on a partial or fallback run.
+    if (payload.comment?.user?.type === 'Bot' && body.startsWith('<!-- ai-review-receipt:v1 ')) {
+      return { action: 'ignore', reason: 'Review receipt' };
+    }
     const effectiveHandle = mentionHandle || '@ai-reviewer review';
     const dismiss = parseDismissCommand(body, { mentionHandle: effectiveHandle });
     if (dismiss) {
