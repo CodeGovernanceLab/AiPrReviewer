@@ -176,6 +176,7 @@ test('passive subscription auto-wake starts dormant (0s wait), wakes on bot revi
   assert.equal(classifySubscriptionWebhookSender('chatgpt-codex-connector[bot]'), 'codex');
   await markSubscriptionActive(store, 'claude', 1000);
   assert.deepEqual(activeSubscriptionProviders(await store.read()), ['claude']);
+  assert.deepEqual(activeSubscriptionProviders(await store.read(), ['codex']), []);
 
   const head = 'e'.repeat(40);
   // No comment & no check run -> started: false -> caller demotes back to dormant.

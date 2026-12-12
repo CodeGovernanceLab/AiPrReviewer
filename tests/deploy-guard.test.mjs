@@ -145,10 +145,8 @@ test('unified org wrangler configs use OpenCode primary with multi-provider fall
       allowedDeepseekModels.has(deepseekModel),
       `DEEPSEEK_MODEL must be an explicit allowlisted DeepSeek model, got ${deepseekModel}`
     );
-    const geminiModel = /GEMINI_MODEL = "([^"]*)"/.exec(unified)?.[1] || '';
-    assert.match(geminiModel, /^gemini-\d+(?:\.\d+)*-(?:flash|hydrogen)$/i, 'GEMINI_MODEL must be a configured Gemini Flash model');
-    const geminiFallback = /GEMINI_FALLBACK_MODEL = "([^"]*)"/.exec(unified)?.[1] || '';
-    assert.match(geminiFallback, /^gemini-\d+(?:\.\d+)*-flash-lite$/i, 'GEMINI_FALLBACK_MODEL must be a configured Gemini Flash-Lite model');
+    assert.doesNotMatch(unified, /^GEMINI_/m);
+    assert.match(unified, /^REVIEW_PROVIDER_ORDER = "opencode,deepseek"$/m);
     assert.match(unified, /crons = \["\*\/15 \* \* \* \*"\]/);
     assert.doesNotMatch(unified, /opencode-reviewer\[bot\]/);
 
@@ -192,7 +190,7 @@ test('deploy guard enforces primary OPENCODE_API_KEY, fallback secret, and optio
   const spec = validateDeployPreconditions({
     target: 'cgl',
     env: baseEnv,
-    secretNames: ['GITHUB_WEBHOOK_SECRET', 'GITHUB_APP_PRIVATE_KEY', 'OPENCODE_API_KEY', 'GEMINI_API_KEY'],
+    secretNames: ['GITHUB_WEBHOOK_SECRET', 'GITHUB_APP_PRIVATE_KEY', 'OPENCODE_API_KEY', 'DEEPSEEK_API_KEY'],
   });
   assert.equal(spec.healthKvId, '0123456789abcdef0123456789abcdef');
 
@@ -203,7 +201,7 @@ test('deploy guard enforces primary OPENCODE_API_KEY, fallback secret, and optio
       env: baseEnv,
       secretNames: ['GITHUB_WEBHOOK_SECRET', 'GITHUB_APP_PRIVATE_KEY', 'OPENCODE_API_KEY'],
     }),
-    /missing required fallback provider secrets/
+    /missing required provider secrets \[DEEPSEEK_API_KEY\]/
   );
 
   // Fallback secret alone without primary OPENCODE_API_KEY must fail closed.
@@ -211,7 +209,7 @@ test('deploy guard enforces primary OPENCODE_API_KEY, fallback secret, and optio
     () => validateDeployPreconditions({
       target: 'cgl',
       env: baseEnv,
-      secretNames: ['GITHUB_WEBHOOK_SECRET', 'GITHUB_APP_PRIVATE_KEY', 'GEMINI_API_KEY'],
+      secretNames: ['GITHUB_WEBHOOK_SECRET', 'GITHUB_APP_PRIVATE_KEY', 'DEEPSEEK_API_KEY'],
     }),
     /missing required provider secrets \[OPENCODE_API_KEY\]/
   );
@@ -220,7 +218,7 @@ test('deploy guard enforces primary OPENCODE_API_KEY, fallback secret, and optio
     () => validateDeployPreconditions({
       target: 'cgl',
       env: { ...baseEnv, REVIEW_HEALTH_KV_ID_CGL: 'not-a-valid-kv-id' },
-      secretNames: ['GITHUB_WEBHOOK_SECRET', 'GITHUB_APP_PRIVATE_KEY', 'OPENCODE_API_KEY', 'GEMINI_API_KEY'],
+      secretNames: ['GITHUB_WEBHOOK_SECRET', 'GITHUB_APP_PRIVATE_KEY', 'OPENCODE_API_KEY', 'DEEPSEEK_API_KEY'],
     }),
     /REVIEW_HEALTH_KV_ID must be a 32-char hex/
   );

@@ -115,7 +115,7 @@ async function postPrimaryUnavailableOnce({ env, owner, repo, prNumber, installa
     if (hasPrimaryUnavailableForHead(ctx.comments, headSha, { reviewerProviders: selfProviders })) {
       return false;
     }
-    const body = formatPrimaryUnavailableComment({ headSha, provider, reason });
+    const body = formatPrimaryUnavailableComment({ publicRepo: ctx.pr.base?.repo?.private !== true, headSha, provider, reason });
     await postPrComment(owner, repo, prNumber, body, token);
     return true;
   } catch {
@@ -136,7 +136,7 @@ async function postFallbackUnavailableOnce({ env, owner, repo, prNumber, install
     if (hasFallbackUnavailableForHead(ctx.comments, headSha, { reviewerProviders: selfProviders })) {
       return false;
     }
-    const body = formatFallbackUnavailableComment({ headSha, provider, reason, attempts });
+    const body = formatFallbackUnavailableComment({ publicRepo: ctx.pr.base?.repo?.private !== true, headSha, provider, reason, attempts });
     await postPrComment(owner, repo, prNumber, body, token);
     return true;
   } catch {
@@ -168,7 +168,7 @@ async function checkReviewQuorum({
   const reviewerProviders = reviewerProvidersFromEnv(env);
   const trust = { reviewerProviders, enabledSubscriptionProviders: enabledSubscriptions };
   const existingProviders = collectTrustedReviewProviders(ctx.comments, headSha, trust);
-  const existingReviewers = collectBatchReviewers(ctx.comments, headSha, trust);
+  const dispatch = collectBatchReviewers(ctx.comments, headSha, trust);
   const requiredProviders = INDEPENDENT_REVIEW_COUNT;
   const previousReview = findPreviousReview(ctx.comments, {
     headSha,
@@ -184,7 +184,7 @@ async function checkReviewQuorum({
     provider,
     role: providerRole,
     reviewerLogin: env.REVIEWER_LOGIN,
-    existingReviewers,
+    ...dispatch,
     requiredProviders,
     forceProvider,
     graceMinutes,
@@ -245,7 +245,7 @@ async function checkReviewQuorum({
               fromHeadSha: cf.fromHeadSha,
               baseFilesCount: cf.baseFilesCount,
             },
-            pr: { number: ctx.pr.number, title: ctx.pr.title, body: ctx.pr.body || '' },
+            pr: { publicRepo: ctx.pr.base?.repo?.private !== true, number: ctx.pr.number, title: ctx.pr.title, body: ctx.pr.body || '' },
             agentsMd: '',
             relatedFiles: [],
             batches: [],
@@ -349,7 +349,7 @@ async function checkReviewQuorum({
   }
   return {
     skip: false,
-    pr: { number: ctx.pr.number, title: ctx.pr.title, body: ctx.pr.body || '' },
+    pr: { publicRepo: ctx.pr.base?.repo?.private !== true, number: ctx.pr.number, title: ctx.pr.title, body: ctx.pr.body || '' },
     agentsMd: ctx.agentsMd || '',
     relatedFiles,
     batches,
@@ -416,6 +416,7 @@ async function handleOwnerDismiss({
     return { status: 'skipped', reason: updated.reason };
   }
   const body = formatReceiptComment({
+    publicRepo: ctx.pr.base?.repo?.private !== true,
     headSha,
     provider: latestReceipt.provider,
     model: latestReceipt.model,
@@ -526,6 +527,7 @@ async function handleVerifiedAuthorDismiss({
     return { status: 'rejected', reason: reconciled.reason };
   }
   const body = formatReceiptComment({
+    publicRepo: ctx.pr.base?.repo?.private !== true,
     headSha,
     provider: latestReceipt.provider,
     model: result.model || latestReceipt.model,
@@ -635,11 +637,11 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
     }
 
     // Adaptive subscription yield: 0s wait when dormant; 45s start-signal probe only when active.
-    if (unifiedMode && !forceProvider) {
+    if (unifiedMode && !forceProvider && enabledSubscriptions.length) {
       const subProbe = await step.do('check-active-subscriptions', async () => {
         const store = createHealthStore(this.env);
         const map = await store.read();
-        return { activeSubs: activeSubscriptionProviders(map), startedAtMs: Date.now() };
+        return { activeSubs: activeSubscriptionProviders(map, enabledSubscriptions), startedAtMs: Date.now() };
       });
       const activeSubs = subProbe.activeSubs;
       const sinceMs = subProbe.startedAtMs;
@@ -845,6 +847,7 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
       const jwt = await createAppJwt(this.env.GITHUB_APP_ID, this.env.GITHUB_APP_PRIVATE_KEY);
       const token = await getInstallationToken(jwt, installationId);
       const body = formatReceiptComment({
+        publicRepo: reviewContext.pr.publicRepo,
         headSha,
         provider: merged.provider,
         model: merged.model,

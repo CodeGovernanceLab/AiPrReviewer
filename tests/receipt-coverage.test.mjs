@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatReceiptComment } from '../packages/review-core/receipt.mjs';
+import { formatReceiptComment, formatFallbackUnavailableComment, formatPrimaryUnavailableComment } from '../packages/review-core/receipt.mjs';
 import { mergeBatchVerdicts, parseVerdict, runDeepSeekReview, runGeminiReview } from '../packages/review-core/provider.mjs';
 import * as policy from '../packages/review-core/policy.mjs';
 import { planApiReviewer } from '../packages/review-core/route.mjs';
@@ -65,7 +65,7 @@ function dispatch(comments, reviewerLogin = 'two[bot]') {
     provider: 'example',
     reviewerLogin,
     existingProviders: ['example'],
-    existingReviewers: policy.collectBatchReviewers(comments, sha, { reviewerProviders }),
+    ...policy.collectBatchReviewers(comments, sha, { reviewerProviders }),
   };
 }
 
@@ -79,15 +79,19 @@ test('two independent bots using one provider review a regular PR once each', ()
   assert.equal(planApiReviewer(dispatch([reviewed('two[bot]', { unresolved_findings: true })])).reason, 'own_receipt');
 });
 
-test('old, forged, incomplete or superseded receipts cannot suppress a full review', () => {
+test('forged and stale receipts cannot suppress dispatch; incomplete results cannot count', () => {
   const own = reviewed('two[bot]');
   for (const data of [
     { batch_count: undefined, batches: undefined }, { commit_sha: 'a'.repeat(40) },
-    { provider: 'untrusted' }, { coverage: 'partial' }, { batch_count: 2 },
+    { provider: 'untrusted' }, { coverage: 'partial' }, { skipped_assets: ['example.svg'] }, { batch_count: 2 },
     { batches: [{ model: 'other', coverage: 'complete', fallback: true, unresolved_findings: false }] },
-  ]) assert.equal(planApiReviewer(dispatch([reviewed('two[bot]', data)])).run, true);
+  ]) {
+    const plan = dispatch([reviewed('two[bot]', data)]);
+    assert.deepEqual(plan.existingReviewers, []);
+    assert.equal(planApiReviewer(plan).run, Boolean(data.commit_sha || data.provider));
+  }
   assert.equal(planApiReviewer(dispatch([reviewed('two[bot]', {}, 1, 'User')])).run, true);
-  assert.equal(planApiReviewer(dispatch([reviewed('two[bot]', { coverage: 'partial' }, 2), own])).run, true);
+  assert.deepEqual(dispatch([reviewed('two[bot]', { coverage: 'partial' }, 2), own]).existingReviewers, []);
   assert.equal(planApiReviewer(dispatch([reviewed('two[bot]', { commit_sha: 'a'.repeat(40) }, 2), own])).run, false);
 });
 
@@ -95,7 +99,7 @@ test('a fallback rechecks login-bound receipts after the grace period', async ()
   const result = await decideLocalReview({
     ...dispatch([]), role: 'fallback', graceMinutes: 1, headSha: sha,
     wait: async () => {},
-    refreshProviders: async () => ({ providers: ['example'], reviewers: ['one[bot]', 'two[bot]'], headSha: sha }),
+    refreshProviders: async () => ({ providers: ['example'], existingReviewers: ['one[bot]', 'two[bot]'], headSha: sha }),
   });
   assert.equal(result.decision.reason, 'own_receipt');
 });
@@ -109,4 +113,44 @@ test('a posted bot receipt quoting a mention cannot dispatch another review', ()
     issue: { number: 1, pull_request: {} }, comment,
   };
   assert.equal(policy.planPullRequestWebhook({ eventName: 'issue_comment', payload }).action, 'ignore');
+});
+
+test('a forced retry cannot re-bill partial work or turn it into another vote', async () => {
+  for (const data of [{ coverage: 'partial' }, { batches: [{ ...first, fallback: true, coverage: 'complete', unresolved_findings: false }] }]) {
+    const comments = [reviewed('two[bot]', data)];
+    const plan = { ...dispatch(comments), forceProvider: true };
+    assert.equal(planApiReviewer(plan).run, false);
+    assert.equal((await decideLocalReview(plan)).decision.run, false);
+    assert.equal(planApiReviewer(dispatch([...comments, reviewed('one[bot]')], 'third[bot]')).run, true);
+  }
+  assert.equal(planApiReviewer({ ...dispatch([reviewed('two[bot]', { commit_sha: 'd'.repeat(40) })]), forceProvider: true }).run, true);
+});
+
+test('public status and receipt markers retain evidence without provider diagnostics', () => {
+  const result = { provider: 'example', model: 'one+two', verdict, fallback: true };
+  const input = { headSha: sha, publicRepo: true, ...result, batchResults: [result], batchCount: 1 };
+  const body = formatReceiptComment(input);
+  const user = { login: 'one[bot]', type: 'Bot' };
+  const comments = [{ user, body }];
+  assert.doesNotMatch(body, /example|one\+two/);
+  assert.match(body, /"fallback":true/);
+  assert.deepEqual(dispatch(comments).existingReviewers, []);
+  assert.deepEqual(dispatch(comments).attemptedReviewers, ['one[bot]']);
+  assert.deepEqual(dispatch([{ user: { ...user, login: 'other[bot]' }, body }]).attemptedReviewers, []);
+  const status = { ...input, reason: 'quota_exhausted', attempts: [{ provider: 'example', httpStatus: 429, status: 'failed' }] };
+  const primary = formatPrimaryUnavailableComment(status);
+  const unavailable = formatFallbackUnavailableComment(status);
+  for (const message of [primary, unavailable]) assert.doesNotMatch(message, /example|quota|429|one\+two/);
+  assert.ok(policy.hasPrimaryUnavailableForHead([{ user, body: primary }], sha, { reviewerProviders }));
+  assert.ok(policy.hasFallbackUnavailableForHead([{ user, body: unavailable }], sha, { reviewerProviders }));
+});
+
+test('partial work observed during the fallback wait stops a repeat charge', async () => {
+  const partial = reviewed('two[bot]', { coverage: 'partial' });
+  const plan = await decideLocalReview({
+    ...dispatch([]), role: 'fallback', graceMinutes: 1, headSha: sha,
+    wait: async () => {},
+    refreshProviders: async () => ({ ...dispatch([partial]), headSha: sha }),
+  });
+  assert.equal(plan.decision.reason, 'own_receipt');
 });

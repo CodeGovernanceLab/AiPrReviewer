@@ -95,6 +95,7 @@ export async function decideLocalReview({
   role,
   reviewerLogin,
   existingReviewers,
+  attemptedReviewers,
   existingProviders,
   requiredProviders,
   forceProvider = false,
@@ -108,6 +109,7 @@ export async function decideLocalReview({
     role,
     reviewerLogin,
     existingReviewers,
+    attemptedReviewers,
     existingProviders: providers,
     requiredProviders,
     forceProvider,
@@ -135,7 +137,10 @@ export async function decideLocalReview({
           superseded: true,
         };
       }
-      if (Array.isArray(refreshed.reviewers)) existingReviewers = refreshed.reviewers;
+      if (Array.isArray(refreshed.existingReviewers)) {
+        existingReviewers = refreshed.existingReviewers;
+        attemptedReviewers = refreshed.attemptedReviewers;
+      }
       providers = Array.isArray(refreshed.providers) ? refreshed.providers : providers;
     } else if (Array.isArray(refreshed)) {
       providers = refreshed;
@@ -204,6 +209,7 @@ async function main() {
       return;
     }
     const body = formatReceiptComment({
+      publicRepo: ctx.pr.base?.repo?.private !== true,
       headSha,
       provider: latestReceipt.provider,
       model: latestReceipt.model,
@@ -238,7 +244,7 @@ async function main() {
     provider,
     role,
     reviewerLogin: process.env.REVIEWER_LOGIN,
-    existingReviewers: collectReviewers(ctx.comments),
+    ...collectReviewers(ctx.comments),
     requiredProviders,
     forceProvider: args.force,
     graceMinutes: fallbackGraceMinutesFromEnv(process.env),
@@ -257,7 +263,7 @@ async function main() {
       });
       token = refreshed.token;
       return {
-        reviewers: collectReviewers(refreshed.ctx.comments),
+        ...collectReviewers(refreshed.ctx.comments),
         headSha: refreshed.headSha,
       };
     },
@@ -402,6 +408,7 @@ async function main() {
   }
 
   const body = formatReceiptComment({
+    publicRepo: ctx.pr.base?.repo?.private !== true,
     headSha,
     provider: result.provider,
     model: result.model,

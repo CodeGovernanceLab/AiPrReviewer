@@ -116,6 +116,7 @@ export function planApiReviewer({
   existingProviders = [],
   reviewerLogin,
   existingReviewers,
+  attemptedReviewers = [],
   requiredProviders = 1,
   role = 'primary',
   forceProvider = false,
@@ -138,7 +139,7 @@ export function planApiReviewer({
   const existing = normalizeProviders(byLogin ? existingReviewers : existingProviders);
   const own = byLogin ? String(reviewerLogin || '').trim().toLowerCase() : current;
   if (!own) throw new Error('Missing reviewer login');
-  if (existing.has(own)) {
+  if (existing.has(own) || (byLogin && normalizeProviders(attemptedReviewers).has(own))) {
     return { run: false, waitMinutes: 0, role: normalizedRole, reason: 'own_receipt' };
   }
   if (forceProvider) {

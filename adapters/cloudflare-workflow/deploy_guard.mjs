@@ -3,11 +3,6 @@ import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const UNIFIED_FALLBACK_SECRETS_ANY = Object.freeze([
-  'DEEPSEEK_API_KEY',
-  'GEMINI_API_KEY',
-]);
-
 export const TARGET_WORKERS = Object.freeze({
   qsl: Object.freeze({
     config: 'wrangler.qsl.toml',
@@ -15,8 +10,7 @@ export const TARGET_WORKERS = Object.freeze({
     githubAppIdEnv: 'GITHUB_APP_ID',
     expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_QSL',
     healthKvIdEnv: 'REVIEW_HEALTH_KV_ID_QSL',
-    providerSecrets: ['OPENCODE_API_KEY'],
-    providerSecretsAnyOf: UNIFIED_FALLBACK_SECRETS_ANY,
+    providerSecrets: ['OPENCODE_API_KEY', 'DEEPSEEK_API_KEY'],
   }),
   gdei: Object.freeze({
     config: 'wrangler.gdei.toml',
@@ -24,8 +18,7 @@ export const TARGET_WORKERS = Object.freeze({
     githubAppIdEnv: 'GITHUB_APP_ID',
     expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_GDEI',
     healthKvIdEnv: 'REVIEW_HEALTH_KV_ID_GDEI',
-    providerSecrets: ['OPENCODE_API_KEY'],
-    providerSecretsAnyOf: UNIFIED_FALLBACK_SECRETS_ANY,
+    providerSecrets: ['OPENCODE_API_KEY', 'DEEPSEEK_API_KEY'],
   }),
   pigbibi: Object.freeze({
     config: 'wrangler.pigbibi.toml',
@@ -33,8 +26,7 @@ export const TARGET_WORKERS = Object.freeze({
     githubAppIdEnv: 'GITHUB_APP_ID',
     expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_PIGBIBI',
     healthKvIdEnv: 'REVIEW_HEALTH_KV_ID_PIGBIBI',
-    providerSecrets: ['OPENCODE_API_KEY'],
-    providerSecretsAnyOf: UNIFIED_FALLBACK_SECRETS_ANY,
+    providerSecrets: ['OPENCODE_API_KEY', 'DEEPSEEK_API_KEY'],
   }),
   cgl: Object.freeze({
     config: 'wrangler.cgl.toml',
@@ -42,8 +34,7 @@ export const TARGET_WORKERS = Object.freeze({
     githubAppIdEnv: 'GITHUB_APP_ID',
     expectedAccountEnv: 'EXPECTED_CLOUDFLARE_ACCOUNT_ID_CGL',
     healthKvIdEnv: 'REVIEW_HEALTH_KV_ID_CGL',
-    providerSecrets: ['OPENCODE_API_KEY'],
-    providerSecretsAnyOf: UNIFIED_FALLBACK_SECRETS_ANY,
+    providerSecrets: ['OPENCODE_API_KEY', 'DEEPSEEK_API_KEY'],
   }),
 });
 
@@ -128,14 +119,6 @@ export function validateDeployPreconditions({
       throw new Error(
         `Refusing deploy of ${spec.worker} to account ${accountId}: missing required provider secrets [${missingProvider.join(', ')}]`
       );
-    }
-    if (Array.isArray(spec.providerSecretsAnyOf) && spec.providerSecretsAnyOf.length) {
-      const hasAnyFallback = spec.providerSecretsAnyOf.some(name => present.has(name));
-      if (!hasAnyFallback) {
-        throw new Error(
-          `Refusing deploy of ${spec.worker} to account ${accountId}: missing required fallback provider secrets (any of ${spec.providerSecretsAnyOf.join(', ')})`
-        );
-      }
     }
   }
 

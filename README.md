@@ -11,13 +11,11 @@ Codex and Claude subscription reviewers are opt-in only. Set `CODEX_REVIEW_ENABL
 or `CLAUDE_REVIEW_ENABLED=true` to enable one; unset or `false` keeps it off. `auto` is
 not a valid value and fails closed.
 
-The API review chain is explicit: `opencode` is the primary reviewer and `deepseek` is
-the fallback. A primary-role deployment runs immediately. A fallback-role deployment
-waits `FALLBACK_GRACE_MINUTES` (default `10`), then runs only when no trusted receipt for
-this exact head exists from another provider. When `requiredProviders=2` (security-sensitive
-paths), a fallback-role deployment runs immediately because both independent receipts are
-required. The legacy `secondary` role has no grace window: it runs only when two
-providers are required and one is still missing.
+Reviewers use their GitHub App identity to deduplicate work on the same commit.
+The merge gate decides the risk tier and required approvals. Without a trusted
+tier, the adapters conservatively request two independent reviewers. A model
+pair under one bot still supplies one receipt. A subscription activity signal
+can delay dispatch only for an enabled provider. It cannot certify coverage.
 
 ```toml
 [vars]
@@ -38,45 +36,36 @@ rejected so the primary and fallback remain distinct model families. Requests se
 ```sh
 wrangler secret put OPENCODE_API_KEY -c wrangler.<org>.toml
 wrangler secret put DEEPSEEK_API_KEY -c wrangler.<org>.toml
-wrangler secret put GEMINI_API_KEY -c wrangler.<org>.toml
 ```
 
 Each organization runs a single unified Worker (`qsl`, `gdei`, `pigbibi`, `cgl`)
-that fails over across OpenCode, DeepSeek, and Gemini in-process using
+that fails over from OpenCode to DeepSeek in-process using
 `REVIEW_HEALTH_KV` cooldown tracking. The legacy standalone `*-opencode-pr-reviewer`
 Workers have been retired.
 
 ### When every provider fails
 
-The chain tries providers in `REVIEW_PROVIDER_ORDER` order (default opencode, deepseek,
-gemini) and skips any provider without credentials. A quota, auth, rate-limit or 5xx
+The chain tries providers in `REVIEW_PROVIDER_ORDER` order (configured as opencode, deepseek) and skips any provider without credentials. A quota, auth, rate-limit or 5xx
 failure marks that provider down in `REVIEW_HEALTH_KV` and moves to the next one. A
 provider already marked down is skipped until its cooldown ends. A transient failure
 (timeout, 5xx, network: `provider_unavailable`) cools down for 10 minutes. Quota and auth
 failures cool down longer: OpenCode until 00:05 UTC the next day (at least one hour),
-DeepSeek six hours, Gemini six hours for quota (30 minutes for auth). The 15-minute cron checks the DeepSeek balance and
+DeepSeek six hours. The 15-minute cron checks the DeepSeek balance and
 marks DeepSeek up again whenever the balance is available.
 
 Each reviewer keeps its own health map under `review_health:v1:<REVIEWER_LOGIN>`, so
 Workers that share one KV namespace but hold different provider keys do not mark a
 provider down for each other.
 
-If no provider can review, the reviewer posts one `fallback_unavailable` comment per
-head. The first line names the Worker's configured provider. The list below it names
-every provider tried and why it was not used, for example:
+Public PR comments show review findings and coverage. They withhold the
+configured provider, model names, quota errors, and retry schedule in both
+the visible text and machine-readable metadata. Internal workflow results
+retain diagnostics. Native third-party GitHub Apps control their own comments.
 
-```text
-- opencode: quota_exhausted (HTTP 429)
-- deepseek: skipped, marked down until 2026-12-11T15:03Z after provider_unavailable
-```
-
-Fix the providers on that list. A provider marked down needs no action once its cause is
-gone; it is retried after its cooldown. Push a new commit or mention `@<reviewer> review`
-to review the head again. Worker logs in Cloudflare show the provider's own error text.
-
-An explicit `@<reviewer> review` mention forces that App's provider to review the exact
-head even when another provider has already completed. It never duplicates its own
-existing receipt.
+An unavailable service posts a pending status. A reviewer can retry once the
+service recovers. A completed attempt, even with partial coverage or fallback,
+suppresses repeat billing by that bot on the same commit. Incomplete work
+cannot supply a second independent vote. A new commit requires fresh evidence.
 
 To mark verified false-positive findings as resolved on the current head without blocking
 merge gates, an authorized repository owner can comment:

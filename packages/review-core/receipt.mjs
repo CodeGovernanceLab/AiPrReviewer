@@ -17,6 +17,7 @@ function computeMaxSeverity(findings = []) {
 
 export function formatReceiptComment({
   headSha,
+  publicRepo = false,
   provider = 'deepseek',
   model = 'deepseek-flash',
   verdict,
@@ -39,15 +40,15 @@ export function formatReceiptComment({
   // One entry per executed batch, never one per model or an inferred reviewer identity.
   // Dismissals, incremental-only updates and carry-forward receipts supply no fresh batches.
   const batches = batchResults.map(result => ({
-    model: result.model,
+    model: publicRepo && result.model?.trim() ? 'withheld' : result.model,
     coverage: truncated ? 'partial' : 'complete',
     fallback: fallbackRole || result.fallback !== false,
     unresolved_findings: result.verdict.unresolved_findings,
   }));
   const receipt = {
     review: {
-      provider,
-      model,
+      provider: publicRepo ? 'central' : provider,
+      model: publicRepo ? 'withheld' : model,
       commit_sha: headSha,
       status: 'completed',
       coverage: truncated ? 'partial' : 'complete',
@@ -73,7 +74,7 @@ export function formatReceiptComment({
   };
   const lines = [
     `<!-- ai-review-receipt:v1 ${JSON.stringify(receipt)} -->`,
-    `### AI Code Review (${provider} / \`${model}\`)`,
+    publicRepo ? '### AI Code Review' : `### AI Code Review (${provider} / \`${model}\`)`,
     '',
     verdict.summary,
     '',
@@ -109,11 +110,22 @@ export function formatReceiptComment({
   return lines.join('\n');
 }
 
+// Public status markers are readable through the GitHub API as well as the UI.
+function publicUnavailable(status, headSha) {
+  const payload = { status, commit_sha: headSha, provider: 'central', reason: 'unavailable' };
+  return [
+    '<!-- ai-review-status:v1 ' + JSON.stringify(payload) + ' -->',
+    'AI review is pending for this commit. Required checks remain in effect.',
+  ].join('\n');
+}
+
 export function formatPrimaryUnavailableComment({
+  publicRepo = false,
   headSha,
   provider = 'opencode',
   reason = 'quota_exhausted',
 }) {
+  if (publicRepo) return publicUnavailable('primary_unavailable', headSha);
   const normalizedProvider = String(provider || 'opencode').trim().toLowerCase() || 'opencode';
   const normalizedReason = String(reason || 'provider_unavailable').trim().toLowerCase() || 'provider_unavailable';
   const payload = {
@@ -142,11 +154,13 @@ export function describeProviderAttempt(attempt = {}) {
 }
 
 export function formatFallbackUnavailableComment({
+  publicRepo = false,
   headSha,
   provider = 'deepseek',
   reason = 'quota_exhausted',
   attempts = [],
 }) {
+  if (publicRepo) return publicUnavailable('fallback_unavailable', headSha);
   const normalizedProvider = String(provider || 'deepseek').trim().toLowerCase() || 'deepseek';
   const normalizedReason = String(reason || 'provider_unavailable').trim().toLowerCase() || 'provider_unavailable';
   const tried = Array.isArray(attempts) ? attempts.filter(a => a && a.provider && a.status !== 'ok') : [];
@@ -171,7 +185,7 @@ export function formatFallbackUnavailableComment({
     for (const attempt of tried) lines.push(`- ${describeProviderAttempt(attempt)}`);
     lines.push('A provider marked down is retried after its cooldown; DeepSeek is re-enabled by the 15-minute balance check once its balance is available. Push a new commit to review again.');
   } else {
-    lines.push(`\`fallback=${normalizedProvider}(${normalizedReason})\` — AI review blocked; restore provider quota or configure Gemini backup credentials.`);
+    lines.push(`\`fallback=${normalizedProvider}(${normalizedReason})\` — AI review blocked; check the configured review services.`);
   }
   return lines.join('\n');
 }
