@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createAppJwt } from '../../packages/review-core/crypto.mjs';
 import { getInstallationToken, fetchPrContext, fetchRepoFile, postPrComment } from '../../packages/review-core/github.mjs';
 import {
-  collectTrustedReviewProviders,
+  collectBatchReviewers,
   reviewerProvidersFromEnv,
   extractReferencedPaths,
   buildReviewDiff,
@@ -38,6 +38,7 @@ import {
 import { formatReceiptComment } from '../../packages/review-core/receipt.mjs';
 import {
   enabledSubscriptionProviders,
+  INDEPENDENT_REVIEW_COUNT,
   fallbackGraceMinutesFromEnv,
   flagsFromEnv,
   normalizeApiReviewerRole,
@@ -92,6 +93,8 @@ function waitForMinutes(minutes) {
 export async function decideLocalReview({
   provider,
   role,
+  reviewerLogin,
+  existingReviewers,
   existingProviders,
   requiredProviders,
   forceProvider = false,
@@ -103,6 +106,8 @@ export async function decideLocalReview({
   const decide = (providers, waitedForFallback) => planApiReviewer({
     provider,
     role,
+    reviewerLogin,
+    existingReviewers,
     existingProviders: providers,
     requiredProviders,
     forceProvider,
@@ -130,6 +135,7 @@ export async function decideLocalReview({
           superseded: true,
         };
       }
+      if (Array.isArray(refreshed.reviewers)) existingReviewers = refreshed.reviewers;
       providers = Array.isArray(refreshed.providers) ? refreshed.providers : providers;
     } else if (Array.isArray(refreshed)) {
       providers = refreshed;
@@ -221,19 +227,18 @@ async function main() {
     reviewerProviders,
     enabledSubscriptionProviders: enabledSubscriptions,
   });
-  const collectProviders = comments => collectTrustedReviewProviders(comments, headSha, {
+  const collectReviewers = comments => collectBatchReviewers(comments, headSha, {
     reviewerProviders,
     enabledSubscriptionProviders: enabledSubscriptions,
   });
-  const requiredProviders = requiredProviderCountForReview({
-    allFiles: reviewPathsFromFiles(ctx.files),
-  });
+  const requiredProviders = INDEPENDENT_REVIEW_COUNT;
   // A fallback invocation waits the grace window, then re-checks for a primary
   // receipt. --force skips the wait but still never duplicates an own receipt.
   const { decision, superseded, headSha: refreshedHeadSha } = await decideLocalReview({
     provider,
     role,
-    existingProviders: collectProviders(ctx.comments),
+    reviewerLogin: process.env.REVIEWER_LOGIN,
+    existingReviewers: collectReviewers(ctx.comments),
     requiredProviders,
     forceProvider: args.force,
     graceMinutes: fallbackGraceMinutesFromEnv(process.env),
@@ -252,7 +257,7 @@ async function main() {
       });
       token = refreshed.token;
       return {
-        providers: collectProviders(refreshed.ctx.comments),
+        reviewers: collectReviewers(refreshed.ctx.comments),
         headSha: refreshed.headSha,
       };
     },
@@ -270,7 +275,12 @@ async function main() {
 
   let incremental = null;
   const previousReview = findPreviousReview(ctx.comments, { headSha, trustedLogins });
-  if (previousReview) {
+  const lowRiskAutomated = isLowRiskAutomatedPr({
+    pr: ctx.pr,
+    files: ctx.files,
+    requiredProviders,
+  });
+  if (previousReview && lowRiskAutomated && !args.force) {
     try {
       const compare = await fetchCompareDiff({
         owner,
@@ -286,11 +296,6 @@ async function main() {
     }
   }
 
-  const lowRiskAutomated = isLowRiskAutomatedPr({
-    pr: ctx.pr,
-    files: ctx.files,
-    requiredProviders,
-  });
   const { files: rawFilesToReview } = selectFilesForIncrementalReview(ctx.files, incremental);
   const filesToReview = [];
   for (const file of rawFilesToReview) {
@@ -382,6 +387,7 @@ async function main() {
       repo: args.repo.toLowerCase(),
       prNumber: args.pr,
       headSha,
+      crossReview: requiredProviderCountForReview({ allFiles: reviewPathsFromFiles(ctx.files) }) > 1,
     });
     if (assetFindings.length) {
       result = {
@@ -401,6 +407,11 @@ async function main() {
     model: result.model,
     verdict: result.verdict,
     truncated,
+    ...(diffText && !incremental && {
+      batchResults: [result],
+      batchCount: 1,
+      fallbackRole: role === 'fallback',
+    }),
     skippedAssets,
   });
   if (args.dryRun) {

@@ -188,6 +188,7 @@ export function createResilientReviewer({
             provider: workerProvider,
             model: modelLabel,
             actualProvider: candidate,
+            fallback: attempts.length > 1 || candidate !== workerProvider || res.fallback === true,
             attempts,
           };
         } catch (error) {

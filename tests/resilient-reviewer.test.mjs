@@ -73,6 +73,7 @@ test('createResilientReviewer fails over opencode -> deepseek -> gemini in 0ms a
     prNumber: 1,
     headSha: 'a'.repeat(40),
   });
+  assert.equal(first.fallback, true);
   assert.equal(first.provider, 'deepseek');
   assert.equal(first.actualProvider, 'gemini');
   assert.equal(first.model, 'gemini:gemini-3.8-flash');
@@ -89,6 +90,7 @@ test('createResilientReviewer fails over opencode -> deepseek -> gemini in 0ms a
     prNumber: 2,
     headSha: 'b'.repeat(40),
   });
+  assert.equal(second.fallback, true);
   assert.equal(second.actualProvider, 'gemini');
   assert.equal(calls.length, 1);
   assert.equal(new URL(calls[0]).hostname, 'generativelanguage.googleapis.com');

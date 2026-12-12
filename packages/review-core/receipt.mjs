@@ -21,6 +21,9 @@ export function formatReceiptComment({
   model = 'deepseek-flash',
   verdict,
   truncated = false,
+  batchResults = [],
+  batchCount = 0,
+  fallbackRole = false,
   dismissedFindings = [],
   dismissal = null,
   skippedAssets = [],
@@ -32,6 +35,15 @@ export function formatReceiptComment({
     .map(item => (typeof item === 'string' ? item : item?.filename))
     .filter(Boolean);
   const maxSeverity = computeMaxSeverity(verdict?.findings);
+  if (batchCount !== batchResults.length) throw new Error('Missing review batch');
+  // One entry per executed batch, never one per model or an inferred reviewer identity.
+  // Dismissals, incremental-only updates and carry-forward receipts supply no fresh batches.
+  const batches = batchResults.map(result => ({
+    model: result.model,
+    coverage: truncated ? 'partial' : 'complete',
+    fallback: fallbackRole || result.fallback !== false,
+    unresolved_findings: result.verdict.unresolved_findings,
+  }));
   const receipt = {
     review: {
       provider,
@@ -40,6 +52,7 @@ export function formatReceiptComment({
       status: 'completed',
       coverage: truncated ? 'partial' : 'complete',
       unresolved_findings: verdict.unresolved_findings,
+      ...(batchCount ? { batch_count: batchCount, batches } : {}),
       ...(maxSeverity ? { max_severity: maxSeverity } : {}),
       ...(dismissal?.by ? { dismissed_by: dismissal.by } : {}),
       ...(dismissal?.reason ? { dismissed_reason: dismissal.reason } : {}),

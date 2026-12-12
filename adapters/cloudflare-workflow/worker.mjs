@@ -8,6 +8,7 @@ import { verifyWebhookSignature, createAppJwt } from '../../packages/review-core
 import { getInstallationToken, fetchPrHead, fetchPrCheckRuns, fetchPrContext, fetchRepoFile, postPrComment, postPrCommentIfHeadCurrent } from '../../packages/review-core/github.mjs';
 import {
   collectTrustedReviewProviders,
+  collectBatchReviewers,
   reviewerProvidersFromEnv,
   extractReferencedPaths,
   buildReviewBatches,
@@ -68,6 +69,7 @@ import {
 import { createResilientReviewer } from '../../packages/review-core/reviewer.mjs';
 import {
   enabledSubscriptionProviders,
+  INDEPENDENT_REVIEW_COUNT,
   fallbackGraceMinutesFromEnv,
   flagEnabled,
   flagsFromEnv,
@@ -164,13 +166,10 @@ async function checkReviewQuorum({
   if (ctx.pr.head.sha !== headSha) return { skip: true, reason: 'stale_head' };
 
   const reviewerProviders = reviewerProvidersFromEnv(env);
-  const existingProviders = collectTrustedReviewProviders(ctx.comments, headSha, {
-    reviewerProviders,
-    enabledSubscriptionProviders: enabledSubscriptions,
-  });
-  const requiredProviders = requiredProviderCountForReview({
-    allFiles: reviewPathsFromFiles(ctx.files),
-  });
+  const trust = { reviewerProviders, enabledSubscriptionProviders: enabledSubscriptions };
+  const existingProviders = collectTrustedReviewProviders(ctx.comments, headSha, trust);
+  const existingReviewers = collectBatchReviewers(ctx.comments, headSha, trust);
+  const requiredProviders = INDEPENDENT_REVIEW_COUNT;
   const previousReview = findPreviousReview(ctx.comments, {
     headSha,
     trustedLogins: trustedReviewerLogins({
@@ -184,7 +183,8 @@ async function checkReviewQuorum({
   const decision = planApiReviewer({
     provider,
     role: providerRole,
-    existingProviders,
+    reviewerLogin: env.REVIEWER_LOGIN,
+    existingReviewers,
     requiredProviders,
     forceProvider,
     graceMinutes,
@@ -216,7 +216,7 @@ async function checkReviewQuorum({
 
   // Clean update-branch merge bringing in only unrelated base commits can carry
   // forward the previous clean receipt deterministically without re-running LLMs.
-  if (!forceProvider && previousReview && previousReview.unresolvedFindings === false && previousReview.coverage === 'complete') {
+  if (!forceProvider && lowRiskAutomated && previousReview && previousReview.unresolvedFindings === false && previousReview.coverage === 'complete') {
     try {
       const evidence = await fetchBaseMergeEvidence({
         owner,
@@ -269,7 +269,7 @@ async function checkReviewQuorum({
   // Re-review converges only on an ancestor previous head; rebases/force
   // pushes and compare failures fall back to a normal full review.
   let incremental = null;
-  if (previousReview) {
+  if (previousReview && lowRiskAutomated && !forceProvider) {
     try {
       const compare = await fetchCompareDiff({
         owner,
@@ -677,37 +677,15 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
           }
           return signal;
         });
-        if (startSignal.completed) {
-          return { status: 'skipped', reason: 'subscription_completed', headSha };
-        }
-        if (startSignal.started && !startSignal.quotaError) {
+        // A subscription signal is not proof of two independent reviews.
+        // Check actual batch receipts below, including after a grace wait.
+        if (!startSignal.completed && startSignal.started && !startSignal.quotaError) {
           const completeGraceSeconds = parsePositiveIntSeconds(
             this.env.SUBSCRIPTION_COMPLETE_GRACE_SECONDS,
             DEFAULT_SUBSCRIPTION_COMPLETE_GRACE_SECONDS
           );
           if (completeGraceSeconds > 0) {
             await step.sleep('wait-subscription-complete', `${completeGraceSeconds} seconds`);
-          }
-          const finalSignal = await step.do('evaluate-subscription-complete', async () => {
-            const jwt = await createAppJwt(this.env.GITHUB_APP_ID, this.env.GITHUB_APP_PRIVATE_KEY);
-            const token = await getInstallationToken(jwt, installationId);
-            const [ctx, checkRuns] = await Promise.all([
-              fetchPrContext(owner, repo, prNumber, token),
-              fetchPrCheckRuns(owner, repo, headSha, token).catch(err => {
-                console.warn(`[ai-pr-reviewer] fetchPrCheckRuns failed (${err?.status || err?.message || 'unknown'})`);
-                return [];
-              }),
-            ]);
-            return hasSubscriptionStartSignal({
-              comments: ctx.comments,
-              checkRuns,
-              headSha,
-              providers: activeSubs,
-              sinceMs,
-            });
-          });
-          if (finalSignal.completed) {
-            return { status: 'skipped', reason: 'subscription_completed', headSha };
           }
         }
       }
@@ -872,6 +850,11 @@ export class PrReviewWorkflow extends WorkflowEntrypoint {
         model: merged.model,
         verdict: merged.verdict,
         truncated: reviewContext.truncated,
+        ...(!reviewContext.previousReview && {
+          batchResults,
+          batchCount: totalBatches,
+          fallbackRole: providerRole === 'fallback',
+        }),
         skippedAssets,
       });
       const postResult = await postPrCommentIfHeadCurrent({

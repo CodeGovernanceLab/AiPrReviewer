@@ -300,7 +300,10 @@ export function parseVerdict(rawText) {
   const cleaned = String(rawText || '').trim().replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
   const parsed = JSON.parse(cleaned);
   if (!parsed || typeof parsed !== 'object') throw new Error('Review output must be a JSON object');
-  const findings = Array.isArray(parsed.findings) ? parsed.findings : [];
+  if (!Array.isArray(parsed.findings) || typeof parsed.unresolved_findings !== 'boolean') {
+    throw new Error('Review output must contain findings and a boolean unresolved_findings');
+  }
+  const findings = parsed.findings;
   const dismissedFindings = Array.isArray(parsed.dismissed_findings)
     ? parsed.dismissed_findings
         .filter(item => item && typeof item === 'object')
@@ -322,9 +325,7 @@ export function parseVerdict(rawText) {
     summary: typeof parsed.summary === 'string' && parsed.summary.trim()
       ? parsed.summary.trim()
       : 'Automated review completed.',
-    unresolved_findings: findings.length > 0
-      ? Boolean(parsed.unresolved_findings) && hasBlockingFinding
-      : Boolean(parsed.unresolved_findings),
+    unresolved_findings: findings.length ? hasBlockingFinding : parsed.unresolved_findings,
     findings,
     ...(dismissedFindings.length ? { dismissed_findings: dismissedFindings } : {}),
   };
@@ -386,7 +387,9 @@ async function runOpenAiCompatibleReview({
     throw error;
   }
   const data = await res.json();
-  return parseVerdict(data?.choices?.[0]?.message?.content);
+  const choice = data?.choices?.[0];
+  if (choice?.finish_reason && choice.finish_reason !== 'stop') throw new Error('Incomplete model review');
+  return parseVerdict(choice?.message?.content);
 }
 
 export async function runDeepSeekReview({ apiKey, baseUrl, model, messages }, fetchImpl = fetch) {
@@ -508,7 +511,9 @@ export async function runGeminiReview({
     throw error;
   }
   const data = await res.json();
-  const raw = data?.candidates?.[0]?.content?.parts
+  const candidate = data?.candidates?.[0];
+  if (candidate?.finishReason && candidate.finishReason !== 'STOP') throw new Error('Incomplete Gemini review');
+  const raw = candidate?.content?.parts
     ?.map(part => typeof part?.text === 'string' ? part.text : '')
     .join('');
   if (!raw) throw new Error('Gemini API returned no review content');
@@ -615,6 +620,7 @@ export function mergeCrossReviewVerdicts(primaryResult, secondaryResult) {
       findings,
     },
     provider: primaryResult.provider,
+    fallback: Boolean(primaryResult.fallback || secondaryResult.fallback),
     model: `${primaryResult.model}+${secondaryResult.model}`,
   };
 }
@@ -699,7 +705,7 @@ async function runConfiguredGeminiReview({ env, messages, getGcpToken = getGcpAc
         projectId: primaryAgentCall ? projectId : undefined,
         location: env.GEMINI_AGENT_LOCATION || 'global',
       }, fetchImpl);
-      return { verdict, provider: 'gemini', model: selectedModel };
+      return { verdict, provider: 'gemini', model: selectedModel, fallback: index > 0 };
     } catch (error) {
       const retryable = error?.retryable === true || error?.status === 429 || error?.status === 503;
       if (!retryable || index === candidates.length - 1) throw error;
@@ -743,14 +749,14 @@ export async function executeReviewWithFallback(
       );
     }
     const verdict = await runOpenCodeReview({ ...sharedOpts, model }, fetchImpl);
-    return { verdict, provider, model };
+    return { verdict, provider, model, fallback: false };
   }
   if (provider !== 'deepseek') throw new Error(`Unsupported API review provider: ${provider}`);
   const geminiBackupReady = hasGeminiCredentials(env);
   if (!env.DEEPSEEK_API_KEY) {
     if (geminiBackupReady) {
       const geminiRes = await runConfiguredGeminiReview({ env, messages, getGcpToken }, fetchImpl);
-      return { verdict: geminiRes.verdict, provider, model: `gemini:${geminiRes.model}` };
+      return { verdict: geminiRes.verdict, provider, model: `gemini:${geminiRes.model}`, fallback: true };
     }
     throw new Error('No DeepSeek review credentials configured');
   }
@@ -762,11 +768,11 @@ export async function executeReviewWithFallback(
       model,
       messages,
     }, fetchImpl);
-    return { verdict, provider, model };
+    return { verdict, provider, model, fallback: false };
   } catch (error) {
     if (geminiBackupReady && isFallbackEligibleDeepSeekError(error)) {
       const geminiRes = await runConfiguredGeminiReview({ env, messages, getGcpToken }, fetchImpl);
-      return { verdict: geminiRes.verdict, provider, model: `gemini:${geminiRes.model}` };
+      return { verdict: geminiRes.verdict, provider, model: `gemini:${geminiRes.model}`, fallback: true };
     }
     throw error;
   }
